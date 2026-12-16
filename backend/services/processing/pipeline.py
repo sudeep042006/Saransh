@@ -1,0 +1,258 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from uuid import UUID
+
+import pymupdf
+
+from backend.schemas.document import (
+    StructuredBlock,
+    validate_unique_block_ids,
+)
+from backend.services.extraction.text_tables import extract_page_blocks
+from backend.services.ingestion.triage_router import (
+    PDFTriageError,
+    PageTriageResult,
+    classify_pdf,
+)
+from backend.services.ocr.client import OCRClient, OCRClientResponse
+
+DEFAULT_OCR_DPI = 200
+
+
+def scale_ocr_bbox_to_pdf(
+    bbox: list[float],
+    render_width: int,
+    render_height: int,
+    page_width: float,
+    page_height: float,
+) -> list[float] | None:
+    """Scale [x0, y0, x1, y1] from rendered image pixels to PDF page points."""
+    if len(bbox) != 4 or render_width <= 0 or render_height <= 0:
+        return None
+    if page_width <= 0 or page_height <= 0:
+        return None
+
+    scale_x = page_width / float(render_width)
+    scale_y = page_height / float(render_height)
+
+    x0 = max(0.0, min(page_width, float(bbox[0]) * scale_x))
+    y0 = max(0.0, min(page_height, float(bbox[1]) * scale_y))
+    x1 = max(x0, min(page_width, float(bbox[2]) * scale_x))
+    y1 = max(y0, min(page_height, float(bbox[3]) * scale_y))
+
+    return [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)]
+
+
+def _normalize_for_dedup(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def _is_duplicate_of_native(
+    ocr_text: str,
+    native_blocks: list[StructuredBlock],
+) -> bool:
+    """Conservatively skip OCR lines already captured verbatim in native blocks."""
+    norm_ocr = _normalize_for_dedup(ocr_text)
+    if not norm_ocr:
+        return True
+
+    for block in native_blocks:
+        if block.type == "failed":
+            continue
+        norm_native = _normalize_for_dedup(block.content)
+        if norm_ocr in norm_native:
+            return True
+    return False
+
+
+def _ocr_response_to_blocks(
+    ocr_result: OCRClientResponse,
+    *,
+    document_id: UUID,
+    filename: str,
+    page_number: int,
+    render_width: int,
+    render_height: int,
+    page_width: float,
+    page_height: float,
+    existing_native_blocks: list[StructuredBlock],
+    starting_reading_order: int,
+) -> list[StructuredBlock]:
+    """Convert an OCRClientResponse into StructuredBlock records."""
+    if ocr_result.status != "success":
+        return [
+            StructuredBlock(
+                document_id=document_id,
+                filename=filename,
+                page=page_number,
+                block_id=f"{document_id}_p{page_number}_ocr_failed",
+                type="failed",
+                content=(
+                    f"OCR failed ({ocr_result.status}): "
+                    f"{ocr_result.error or 'unknown error'}"
+                ),
+                bbox=None,
+                reading_order=starting_reading_order,
+                extraction_method="pymupdf",
+                confidence=None,
+                sheet_name=None,
+                row_range=None,
+            )
+        ]
+
+    blocks: list[StructuredBlock] = []
+    img_w = ocr_result.image_width or render_width
+    img_h = ocr_result.image_height or render_height
+
+    if ocr_result.lines:
+        for idx, line in enumerate(ocr_result.lines):
+            text = line.text.strip()
+            if not text:
+                continue
+            if existing_native_blocks and _is_duplicate_of_native(
+                text, existing_native_blocks
+            ):
+                continue
+
+            pdf_bbox = (
+                scale_ocr_bbox_to_pdf(
+                    line.bbox,
+                    render_width=img_w,
+                    render_height=img_h,
+                    page_width=page_width,
+                    page_height=page_height,
+                )
+                if line.bbox
+                else None
+            )
+
+            blocks.append(
+                StructuredBlock(
+                    document_id=document_id,
+                    filename=filename,
+                    page=page_number,
+                    block_id=f"{document_id}_p{page_number}_ocr_{idx:03d}",
+                    type="ocr_text",
+                    content=text,
+                    bbox=pdf_bbox,
+                    reading_order=starting_reading_order + len(blocks),
+                    extraction_method="rapidocr",
+                    confidence=line.confidence,
+                    sheet_name=None,
+                    row_range=None,
+                )
+            )
+    elif ocr_result.text.strip():
+        text = ocr_result.text.strip()
+        if not (
+            existing_native_blocks
+            and _is_duplicate_of_native(text, existing_native_blocks)
+        ):
+            blocks.append(
+                StructuredBlock(
+                    document_id=document_id,
+                    filename=filename,
+                    page=page_number,
+                    block_id=f"{document_id}_p{page_number}_ocr_000",
+                    type="ocr_text",
+                    content=text,
+                    bbox=None,
+                    reading_order=starting_reading_order,
+                    extraction_method="rapidocr",
+                    confidence=ocr_result.confidence,
+                    sheet_name=None,
+                    row_range=None,
+                )
+            )
+
+    return blocks
+
+
+async def process_pdf(
+    pdf_path: str | Path,
+    document_id: UUID,
+    filename: str | None = None,
+    ocr_client: OCRClient | None = None,
+    dpi: int = DEFAULT_OCR_DPI,
+) -> list[StructuredBlock]:
+    """Process a PDF sequentially using triage, native extraction, and OCR."""
+    path = Path(pdf_path)
+    source_filename = filename or path.name
+    client = ocr_client or OCRClient()
+
+    triage_results: list[PageTriageResult] = classify_pdf(path)
+    all_blocks: list[StructuredBlock] = []
+
+    with pymupdf.open(str(path)) as document:
+        if not document.is_pdf:
+            raise PDFTriageError(f"File is not a PDF: '{path}'")
+        if document.needs_pass:
+            raise PDFTriageError(f"PDF is password-protected: '{path}'")
+
+        for triage in triage_results:
+            page_number = triage.page_number
+
+            if triage.status == "blank":
+                continue
+
+            if triage.status == "failed":
+                all_blocks.append(
+                    StructuredBlock(
+                        document_id=document_id,
+                        filename=source_filename,
+                        page=page_number,
+                        block_id=f"{document_id}_p{page_number}_b000",
+                        type="failed",
+                        content=f"Page triage failed: {triage.error or 'unknown error'}",
+                        bbox=None,
+                        reading_order=0,
+                        extraction_method="pymupdf",
+                        confidence=None,
+                        sheet_name=None,
+                        row_range=None,
+                    )
+                )
+                continue
+
+            page = document.load_page(page_number - 1)
+            native_blocks: list[StructuredBlock] = []
+
+            if triage.classification in ("native", "hybrid") or (
+                triage.status == "review" and not triage.requires_ocr
+            ):
+                native_blocks = extract_page_blocks(
+                    page=page,
+                    document_id=document_id,
+                    filename=source_filename,
+                    page_number=page_number,
+                )
+                all_blocks.extend(native_blocks)
+
+            if triage.requires_ocr:
+                pixmap = page.get_pixmap(dpi=dpi, alpha=False)
+                png_bytes = pixmap.tobytes("png")
+                pointer_id = f"{document_id}_p{page_number}_ocr"
+
+                ocr_result = await client.recognize_image(
+                    png_bytes,
+                    filename=f"{source_filename}_p{page_number}.png",
+                    pointer_id=pointer_id,
+                )
+
+                ocr_blocks = _ocr_response_to_blocks(
+                    ocr_result,
+                    document_id=document_id,
+                    filename=source_filename,
+                    page_number=page_number,
+                    render_width=pixmap.width,
+                    render_height=pixmap.height,
+                    page_width=float(page.rect.width),
+                    page_height=float(page.rect.height),
+                    existing_native_blocks=native_blocks,
+                    starting_reading_order=len(native_blocks),
+                )
+                all_blocks.extend(ocr_blocks)
+
+    return validate_unique_block_ids(all_blocks)

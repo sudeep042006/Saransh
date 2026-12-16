@@ -10,3 +10,6 @@ __pycache__/
 !.env.example
 *.onnx
 *.safetensors
+# Local PDF validation samples
+tests/samples/
+*.safetensors
