@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 BlockType = Literal["text", "heading", "table", "ocr_text", "list", "failed"]
-ExtractionMethod = Literal["pymupdf", "paddleocr", "openpyxl", "csv"]
+ExtractionMethod = Literal["pymupdf", "paddleocr", "rapidocr", "openpyxl", "csv"]
 _SPREADSHEET_METHODS: frozenset[str] = frozenset({"openpyxl", "csv"})
 
 

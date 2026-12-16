@@ -18,7 +18,7 @@ Canonical Pydantic v2 implementation: [`backend/schemas/document.py`](../backend
 | `content` | `string` | Yes | Extracted text; **Markdown table** when `type == "table"`. |
 | `bbox` | `[float, float, float, float] \| null` | Conditional | `[x0, y0, x1, y1]` in PDF points, **top-left origin**. `null` when unavailable (e.g., spreadsheets or failed regions). |
 | `reading_order` | `integer` | Yes | **0-based** reading order within each page or sheet (`>= 0`). |
-| `extraction_method` | `enum` | Yes | One of: `"pymupdf"`, `"paddleocr"`, `"openpyxl"`, `"csv"`. |
+| `extraction_method` | `enum` | Yes | One of: `"pymupdf"`, `"paddleocr"`, `"rapidocr"`, `"openpyxl"`, `"csv"`. |
 | `confidence` | `float \| null` | No | Confidence score in `[0.0, 1.0]` when provided by the engine; `null` when unavailable. |
 | `sheet_name` | `string \| null` | Conditional | Non-empty sheet name for spreadsheets (`openpyxl`, `csv`); `null` for PDFs. |
 | `row_range` | `[integer, integer] \| null` | Conditional | 1-based inclusive `[start_row, end_row]` (`start_row >= 1`, `end_row >= start_row`) for spreadsheets; `null` for PDFs. |
@@ -30,7 +30,7 @@ Extra/unknown fields are forbidden (`extra="forbid"`).
 ## 2. Validation Rules
 
 1. **UUID `document_id`:** Must be a valid UUID; serialized as a string in JSON and database payloads.
-2. **1-Based Page Numbers:** `page >= 1` for all PDF/OCR blocks (`pymupdf`, `paddleocr`).
+2. **1-Based Page Numbers:** `page >= 1` for all PDF/OCR blocks (`pymupdf`, `paddleocr`, `rapidocr`).
 3. **0-Based Reading Order:** `reading_order >= 0` within each page (PDF) or sheet (spreadsheet).
 4. **Bounding Boxes (`bbox`):**
    - Units: **PDF points** (`1 pt = 1/72 inch`) with a **top-left origin**.
@@ -64,7 +64,7 @@ Extra/unknown fields are forbidden (`extra="forbid"`).
 }
 ```
 
-### B. OCR Text (`paddleocr`)
+### B. OCR Text (`paddleocr` / `rapidocr`)
 ```json
 {
   "document_id": "22222222-2222-2222-2222-222222222222",
