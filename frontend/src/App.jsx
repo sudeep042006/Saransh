@@ -13,6 +13,7 @@ import WorkspaceShell from './components/WorkspaceShell'
 import CreateWorkspace from './pages/CreateWorkspace'
 import Workspace from './pages/Workspace'
 import WorkspaceChat from './pages/WorkspaceChat'
+import Settings from './pages/Settings'
 import WorkspaceHistory from './pages/WorkspaceHistory'
 import WorkspaceTables from './pages/WorkspaceTables'
 import './workspaces.css'
@@ -51,6 +52,7 @@ export default function App() {
           <Route path="/register" element={<SessionRoute><Register /></SessionRoute>} />
           <Route path="/dashboard" element={<SessionRoute protectedRoute><WorkspaceShell /></SessionRoute>}>
             <Route index element={<Dashboard />} />
+            <Route path="settings" element={<Settings />} />
             <Route path="new" element={<CreateWorkspace />} />
             <Route path="workspaces" element={<WorkspaceHistory />} />
             <Route path="workspaces/:id" element={<Workspace />}>

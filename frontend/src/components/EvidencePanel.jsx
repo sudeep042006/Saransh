@@ -62,7 +62,7 @@ function LocalPreview({ document, citation }) {
   }, [document.file])
   const { format, name, file } = document
 
-  return <div className="ws-stack">
+  return <div className={'ws-stack ws-preview' + (format === 'pdf' ? ' ws-preview-pdf' : '')}>
     <a className="ws-download" ref={download} download={name}><Download size={17} /> Download original</a>
     {format === 'pdf' ? <Suspense fallback={<Notice>Loading PDF viewer…</Notice>}><PDFViewer file={file} citation={citation} /></Suspense>
       : ['jpg', 'jpeg', 'png'].includes(format) ? <img ref={image} className="ws-image-preview" alt={'Preview of ' + name} />
@@ -89,18 +89,18 @@ export default function EvidencePanel() {
     finally { setSaving(false) }
   }
 
-  return <section className="ws-stack">
+  return <section className="ws-stack ws-doc-screen">
     <div className="ws-page-heading"><div><h2>Sources &amp; Verification</h2><p>Read the original files and inspect cited evidence.</p></div></div>
     <div className="ws-doc-grid">
-      <div className="ws-card ws-stack"><h3>Documents ({workspace.documents.length})</h3>
-        <div className="ws-document-list">{workspace.documents.map((item) => <button className="ws-file-link" aria-pressed={item.id === document?.id} key={item.id} onClick={() => setParams({ document: item.id })}>
+      <div className="ws-card ws-stack ws-document-sidebar"><h3>Documents ({workspace.documents.length})</h3>
+        <div className="ws-document-list" tabIndex={0} role="region" aria-label="Workspace documents">{workspace.documents.map((item) => <button className="ws-file-link" aria-pressed={item.id === document?.id} key={item.id} onClick={() => setParams({ document: item.id })}>
           <FileText aria-hidden="true" /><span>{item.name}<small>{item.format.toUpperCase()} · {fileSize(item.size)}</small></span>
         </button>)}</div>
         {!workspace.scenario && (saving ? <Notice>Saving documents…</Notice> : <DocumentUploader compact onFiles={add} />)}
         {error && <Notice tone="error">{error}</Notice>}
       </div>
       <div className="ws-card ws-reader">{document ? <LocalPreview key={document.id + ':' + (citation?.id ?? '')} document={document} citation={citation} /> : <Notice>{selected ? 'This source is unavailable.' : 'Add a document to open a preview.'}</Notice>}</div>
-      <aside className="ws-card ws-stack"><h3>Source details</h3>
+      <aside className="ws-card ws-stack ws-source-details" tabIndex={0} aria-label="Source details"><h3>Source details</h3>
         {document ? <><strong>{document.name}</strong><p>{fileSize(document.size)} · {document.format.toUpperCase()}</p></> : <p>Select a document to see its details.</p>}
         {citation && <><p>{citation.page ? 'Page ' + citation.page : [citation.sheet, citation.rows && 'Rows ' + citation.rows.join('–')].filter(Boolean).join(' · ')}</p><h3>Cited excerpt</h3><p><mark>{citation.excerpt}</mark></p></>}
         {params.has('citation') && !citation && <Notice tone="warning">The requested evidence location is unavailable.</Notice>}

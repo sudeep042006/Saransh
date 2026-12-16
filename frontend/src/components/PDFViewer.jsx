@@ -40,7 +40,7 @@ export default function PDFViewer({ file, citation }) {
       <span>{Math.round(zoom * 100)}%</span>
       <button className="icon-action" aria-label="Zoom in" disabled={zoom >= 2} onClick={() => setZoom(zoom + .25)}><Plus /></button>
     </div>
-    <div ref={reader} className="ws-reader-body">
+    <div ref={reader} className="ws-reader-body" tabIndex={0} role="region" aria-label="PDF page preview">
       <Document file={file} loading={<Notice>Loading PDF…</Notice>} error={<Notice tone="error">This PDF could not be opened. Download the original to inspect it.</Notice>}
         onLoadSuccess={({ numPages }) => { setTotal(numPages); setPage((current) => Math.min(current, numPages)) }}>
         <Page pageNumber={page} width={pageWidth} renderAnnotationLayer={false}

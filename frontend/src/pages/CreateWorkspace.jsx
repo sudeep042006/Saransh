@@ -13,13 +13,13 @@ export default function CreateWorkspace() {
 }
 
 function WorkspaceDraft({ initialFiles }) {
-  const { owner, refresh } = useOutletContext()
+  const { owner, refresh, preferences } = useOutletContext()
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const initialContext = params.get('context')
   const [files, setFiles] = useState(() => [...new Map(initialFiles.map((file) => [fileKey(file), file])).values()])
   const [name, setName] = useState('')
-  const [context, setContext] = useState(workspaceContexts.includes(initialContext) ? initialContext : workspaceContexts[0])
+  const [context, setContext] = useState(workspaceContexts.includes(initialContext) ? initialContext : preferences.defaultContext)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 

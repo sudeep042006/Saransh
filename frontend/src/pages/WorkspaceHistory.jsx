@@ -7,10 +7,10 @@ import { workspaceService } from '../services/workspaces'
 const filters = [['all', 'All'], ['waiting', 'Awaiting analysis'], ['complete', 'Complete'], ['starred', 'Starred']]
 
 export default function WorkspaceHistory() {
-  const { owner, workspaces, refresh, save } = useOutletContext()
+  const { owner, workspaces, refresh, save, preferences } = useOutletContext()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
-  const [grid, setGrid] = useState(false)
+  const [grid, setGrid] = useState(preferences.historyView === 'grid')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState(null)

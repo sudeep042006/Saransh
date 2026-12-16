@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { BookOpen, ChartNoAxesColumn, Clock, Folder, GraduationCap, House, Landmark, Menu, Plus, Scale, Search, Star, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { BookOpen, ChartNoAxesColumn, Clock, Folder, GraduationCap, House, Landmark, Menu, PanelLeftClose, PanelLeftOpen, Plus, Scale, Search, Settings, Star, X } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/useAuth'
 import { workspaceContexts, workspaceService } from '../services/workspaces'
+import { readPreferences, writePreferences } from '../services/preferences'
 import { Brand } from './SiteHeader'
 
 const contextIcons = [Scale, Landmark, ChartNoAxesColumn, BookOpen, GraduationCap]
@@ -15,6 +16,9 @@ export default function WorkspaceShell() {
   const [workspaces, setWorkspaces] = useState(null)
   const [error, setError] = useState('')
   const [menuLocation, setMenuLocation] = useState(null)
+  const [preferences, setPreferences] = useState(() => readPreferences(owner))
+  const mainRef = useRef(null)
+  useLayoutEffect(() => { mainRef.current?.scrollTo(0, 0) }, [location.pathname])
   const menuOpen = menuLocation === location.key
   const [search, setSearch] = useState('')
   const searchInput = useRef(null)
@@ -57,7 +61,13 @@ export default function WorkspaceShell() {
   }, [owner, refresh])
 
   const recent = [...(workspaces ?? [])].sort((a, b) => b.openedAt - a.openedAt).slice(0, 5)
-  const options = { owner, workspaces, refresh, save }
+  function updatePreferences(changes) {
+    const next = { ...preferences, ...changes }
+    writePreferences(owner, next)
+    setPreferences(next)
+  }
+
+  const options = { owner, workspaces, refresh, save, preferences, updatePreferences }
 
   function runSearch(event) {
     event.preventDefault()
@@ -66,9 +76,14 @@ export default function WorkspaceShell() {
   }
 
   return (
-    <div className="workspace-app">
+    <div className={'workspace-app' + (preferences.sidebarCollapsed ? ' sidebar-collapsed' : '') + (preferences.density === 'compact' ? ' compact-workspace' : '')}>
       <header className="site-header workspace-header">
         <button type="button" className="icon-action mobile-nav-toggle" aria-label={menuOpen ? 'Hide workspace navigation' : 'Show workspace navigation'} aria-expanded={menuOpen} aria-controls="workspace-sidebar" onClick={() => setMenuLocation(menuOpen ? null : location.key)}>{menuOpen ? <X /> : <Menu />}</button>
+        <button type="button" className="icon-action desktop-nav-toggle" aria-label={preferences.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!preferences.sidebarCollapsed} aria-controls="workspace-sidebar" onClick={() => {
+          const next = { ...preferences, sidebarCollapsed: !preferences.sidebarCollapsed }
+          setPreferences(next)
+          try { writePreferences(owner, next) } catch { /* The sidebar still works for this session. */ }
+        }}>{preferences.sidebarCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</button>
         <Brand to="/dashboard" />
         <span className="brand-description">AI Document Intelligence</span>
         <form className="workspace-search" role="search" onSubmit={runSearch}>
@@ -85,14 +100,17 @@ export default function WorkspaceShell() {
         </div>
       </header>
       <div className="workspace-frame">
+        {menuOpen && <button type="button" className="ws-drawer-backdrop" aria-label="Close navigation drawer" onClick={() => setMenuLocation(null)} />}
         <aside id="workspace-sidebar" className={'workspace-sidebar' + (menuOpen ? ' is-open' : '')}>
           <nav aria-label="Workspace navigation">
             <NavLink to="/dashboard" end><House /> Home</NavLink>
             <NavLink to="/dashboard/workspaces"><Folder /> My Workspaces</NavLink>
             <Link to="/dashboard/workspaces?filter=starred"><Star /> Starred</Link>
           </nav>
-          <section><h2><Clock /> Recent Workspaces</h2>
+          <section className="ws-recent"><h2><Clock /> Recent Workspaces</h2>
+            <div className="ws-recent-items" tabIndex={0} role="region" aria-label="Recent workspaces list">
             {recent.length ? recent.map((item) => <NavLink key={item.id} to={'/dashboard/workspaces/' + item.id}><Folder /><span>{item.name}{item.scenario && <small>Demo</small>}</span></NavLink>) : <p>{workspaces ? 'Your recently opened workspaces will appear here.' : 'Loading workspaces…'}</p>}
+            </div>
           </section>
           <section><h2>Quick Start</h2>
             {workspaceContexts.slice(1).map((context, index) => {
@@ -100,8 +118,9 @@ export default function WorkspaceShell() {
               return <Link key={context} to={'/dashboard/new?' + new URLSearchParams({ context })}><Icon /> {context}</Link>
             })}
           </section>
+          <nav className="ws-settings-nav" aria-label="Preferences"><NavLink to="/dashboard/settings"><Settings /> Settings</NavLink></nav>
         </aside>
-        <main className="workspace-main">
+        <main ref={mainRef} className="workspace-main">
           {error ? <div className="ws-notice error" role="alert"><p>{error}</p><button type="button" className="button button-outline" onClick={refresh}>Retry</button></div>
             : <Outlet context={options} />}
         </main>
