@@ -47,6 +47,19 @@ def test_valid_contract_payloads_and_serialization():
         confidence=0.94,
     )
 
+    b_rapid = StructuredBlock(
+        document_id=_DOC_2,
+        filename="scan.pdf",
+        page=2,
+        block_id="b2",
+        type="ocr_text",
+        content="RapidOCR extracted clause.",
+        bbox=[12.0, 22.0, 210.0, 52.0],
+        reading_order=0,
+        extraction_method="rapidocr",
+        confidence=0.91,
+    )
+
     b_table = StructuredBlock(
         document_id=_DOC_1,
         filename="annual_report.pdf",
@@ -90,7 +103,7 @@ def test_valid_contract_payloads_and_serialization():
     )
     assert b_sheet_single.row_range == [5, 5]
 
-    validate_unique_block_ids([b_native, b_ocr, b_table, b_sheet, b_sheet_single])
+    validate_unique_block_ids([b_native, b_ocr, b_rapid, b_table, b_sheet, b_sheet_single])
 
 
 def test_contract_negative_cases():
@@ -113,6 +126,19 @@ def test_contract_negative_cases():
             filename="s.xlsx",
             page=None,
             block_id="b",
+            type="ocr_text",
+            content="OCR missing page",
+            reading_order=0,
+            extraction_method="rapidocr",
+        ),
+        "rapidocr missing page",
+    )
+    _expect_validation_error(
+        lambda: StructuredBlock(
+            document_id=_DOC_1,
+            filename="s.xlsx",
+            page=None,
+            block_id="b",
             type="table",
             content="| A |\n| --- |\n| 1 |",
             reading_order=0,
@@ -121,6 +147,19 @@ def test_contract_negative_cases():
             row_range="1-2",
         ),
         "string row_range",
+    )
+    _expect_validation_error(
+        lambda: StructuredBlock(
+            document_id=_DOC_1,
+            filename="s.xlsx",
+            page=None,
+            block_id="b",
+            type="ocr_text",
+            content="OCR missing page",
+            reading_order=0,
+            extraction_method="rapidocr",
+        ),
+        "rapidocr missing page",
     )
     _expect_validation_error(
         lambda: StructuredBlock(
@@ -143,6 +182,19 @@ def test_contract_negative_cases():
             filename="s.xlsx",
             page=None,
             block_id="b",
+            type="ocr_text",
+            content="OCR missing page",
+            reading_order=0,
+            extraction_method="rapidocr",
+        ),
+        "rapidocr missing page",
+    )
+    _expect_validation_error(
+        lambda: StructuredBlock(
+            document_id=_DOC_1,
+            filename="s.xlsx",
+            page=None,
+            block_id="b",
             type="table",
             content="| A |\n| --- |\n| 1 |",
             reading_order=0,
@@ -151,6 +203,19 @@ def test_contract_negative_cases():
             row_range=[0, 2],
         ),
         "non-positive row_range",
+    )
+    _expect_validation_error(
+        lambda: StructuredBlock(
+            document_id=_DOC_1,
+            filename="s.xlsx",
+            page=None,
+            block_id="b",
+            type="ocr_text",
+            content="OCR missing page",
+            reading_order=0,
+            extraction_method="rapidocr",
+        ),
+        "rapidocr missing page",
     )
     _expect_validation_error(
         lambda: StructuredBlock(
@@ -173,3 +238,4 @@ if __name__ == "__main__":
     test_valid_contract_payloads_and_serialization()
     test_contract_negative_cases()
     print("ALL CONTRACT V1 TESTS PASSED")
+
