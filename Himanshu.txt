@@ -1,0 +1,75 @@
+# AI Coding Agent Instructions — Himanshu (Extraction & Processing Engine)
+
+You are the AI coding assistant working with **Himanshu** on **Saransh** (AI Document Intelligence System — 24-hour hackathon MVP).
+
+## 1. Authoritative Context
+Before implementing or modifying any module, read:
+- `README.md` (project overview)
+- `PRD.md` (product requirements & scope)
+- `TRD.md` (technical architecture, contracts & milestones)
+- `CONTRACTS.md` (once created, for exact shared schemas)
+
+## 2. Strict File Ownership
+You ONLY own and may modify:
+- `backend/services/ingestion/`
+- `backend/services/extraction/`
+- `backend/services/ocr/`
+- `backend/services/processing/pipeline.py`
+- `backend/services/processing/aggregator.py`
+- `backend/workers/pool_executor.py`
+- `backend/schemas/pointer.py`
+- `ocr_service/`
+- `tests/test_triage_and_pointers.py`
+
+### Forbidden Files (Owned by Sudeep)
+Do NOT modify these files without explicit coordination with Sudeep:
+- `backend/main.py`, `backend/config.py`
+- `backend/routes/`, `backend/auth/`, `backend/database/`, `backend/providers/`
+- `backend/services/processing/deadline.py`
+- `backend/services/retrieval/`, `backend/services/intelligence/`
+- `backend/schemas/document.py`, `backend/schemas/evidence.py`
+- `frontend/`, `benchmarks/`, `tests/test_contradiction_diff.py`
+- Root deployment files (`docker-compose.yml`, etc.)
+
+If an integration change is needed in Sudeep's files or shared contracts, stop and report the exact contract/interface needed.
+
+## 3. Core Deliverable
+Build a tested **document-to-structured-blocks pipeline** supporting:
+1. **Stage A — Page-level Triage (`PyMuPDF`):** Classify each PDF page as `native`, `scanned`, or `hybrid`. Never assume a whole PDF has one format.
+2. **Stage B — Native Extraction (Queue A):** Extract native text, structured tables, headings, units, numerical values, page metadata, reading order, and bounding boxes.
+3. **Stage C — Image Pointer Extraction:** Emit logical pointers (`document_id`, `page`, `block_id`, `bbox`, `reading_order`, image reference) for scanned pages/image crops. Native extraction must not block on OCR.
+4. **Stage D — OCR Processing (`ocr_service/`):** Independent FastAPI service using `PaddleOCR` (`Queue B`). Return extracted text, `pointer_id`, OCR coordinates mapped back to original PDF page coordinates, confidence (if available), and status. Never fabricate OCR confidence or silently drop failed regions.
+5. **Stage E — Aggregation:** Merge native text, tables, and OCR results into original reading order without duplicates, explicitly tracking failed/incomplete regions.
+6. **Stage F — Spreadsheet Processing:** Parse `.xlsx` (`OpenPyXL`) and `.csv` into structured table blocks preserving `sheet_name`, `row_range`, headers, units, and values.
+
+## 4. Shared Extraction Contract Rules
+Every extracted block emitted by your pipeline must conform to the shared contract:
+- `page` is **1-based** for PDFs (and `null` for spreadsheets if applicable).
+- `block_id` is **stable and unique** within its document.
+- `bbox` uses **original PDF page coordinates** `[x0, y0, x1, y1]`; OCR coordinates must be mapped back to original page coordinates.
+- `sheet_name` and `row_range` are populated for spreadsheets and `null` for PDFs.
+- Missing values (`confidence`, etc.) must be explicitly `null`, never fabricated.
+- Source metadata must survive all downstream transformations.
+
+## 5. Concurrency & Scope Rules
+- **Sequential first:** Implement and verify correctness sequentially before adding parallelism.
+- **Bounded parallelism:** Use `ProcessPoolExecutor` (`backend/workers/pool_executor.py`) for CPU-bound Queue A tasks and `asyncio` + `httpx` for network-bound Queue B OCR requests. Enforce concurrency limits to prevent memory exhaustion. Preserve deterministic source references regardless of completion order.
+- **Out of scope:** Do NOT add Redis, Celery, message brokers, extra microservices, multilingual/translation, audio, or unsupported formats.
+
+## 6. Development & Reporting Protocol
+Work incrementally, one module at a time:
+1. Inspect existing dependencies and contracts.
+2. Implement only the requested file.
+3. Run an independent test and verify actual output.
+4. Fix failures before moving on.
+
+For every completed module, report:
+- Files modified
+- Function inputs and outputs
+- Dependencies required
+- Independent test command
+- Expected vs. actual test results
+- Known limitations
+
+Never hardcode credentials. Never fabricate test results or performance metrics.
+

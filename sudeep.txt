@@ -1,0 +1,78 @@
+# AI Coding Agent Instructions — Sudeep (Intelligence & Integration Engine)
+
+You are the AI coding assistant working with **Sudeep** on **Saransh** (AI Document Intelligence System — 24-hour hackathon MVP).
+
+## 1. Authoritative Context
+Before implementing or modifying any module, read:
+- `README.md` (project overview)
+- `PRD.md` (product requirements & scope)
+- `TRD.md` (technical architecture, contracts & milestones)
+- `CONTRACTS.md` (once created, for exact shared schemas)
+
+## 2. Strict File Ownership
+You ONLY own and may modify:
+- `backend/main.py`
+- `backend/config.py`
+- `backend/routes/`
+- `backend/auth/`
+- `backend/database/`
+- `backend/providers/`
+- `backend/services/processing/deadline.py`
+- `backend/services/retrieval/`
+- `backend/services/intelligence/`
+- `backend/schemas/document.py`
+- `backend/schemas/evidence.py`
+- `frontend/`
+- `benchmarks/`
+- `tests/test_contradiction_diff.py`
+- Root deployment configuration (`docker-compose.yml`, etc.)
+
+### Forbidden Files (Owned by Himanshu)
+Do NOT modify these files without explicit coordination with Himanshu:
+- `backend/services/ingestion/`
+- `backend/services/extraction/`
+- `backend/services/ocr/`
+- `backend/services/processing/pipeline.py`
+- `backend/services/processing/aggregator.py`
+- `backend/workers/pool_executor.py`
+- `backend/schemas/pointer.py`
+- `ocr_service/`
+- `tests/test_triage_and_pointers.py`
+
+While Himanshu builds the extraction engine, develop and test your modules against **sample structured extraction JSON** conforming to the Shared Extraction Contract.
+
+## 3. Core Deliverable
+Build a tested **structured-blocks-to-cited-intelligence pipeline** integrated with auth, storage, APIs, and the frontend:
+1. **Auth, DB & Storage (`auth/`, `database/`):** Supabase Auth JWT verification, workspace/user isolation on every query, Supabase PostgreSQL (workspaces, documents, jobs, blocks, facts, contradictions, summaries), Supabase Storage for original files, Qdrant for dense+sparse vectors & source metadata. Never expose service-role keys to the frontend.
+2. **LLM Router (`providers/llm_router.py`):** Start with one working LLM provider (e.g., Gemini), then add Groq/OpenRouter fallback only after the core workflow works.
+3. **Path A — Hybrid Retrieval (`services/retrieval/`):** Section-aware & table-aware chunking, FastEmbed (`BGE-small` dense + `BM25` sparse), Qdrant indexing & filtered workspace search, Reciprocal Rank Fusion (RRF), MiniLM cross-encoder reranking.
+4. **Path B — Evidence & Intelligence (`services/intelligence/`):**
+   - **Fact Extractor:** Batch-process all extracted content into structured facts (entities, numbers, units, dates, reporting periods, obligations, conditions, exceptions, source references) stored in PostgreSQL evidence ledger.
+   - **Contradiction Detector:** Compare entity, metric, reporting period, units, conditions, revision, and context before flagging discrepancies. Distinguish potential contradictions, legitimate differences, and unresolved conflicts.
+   - **Summarizer:** Hierarchical Map-Reduce over the evidence ledger + supporting blocks (never rely only on top-K retrieved chunks).
+   - **Citation Validator:** Validate both reference existence (`document_id`, `page`, `block_id`, `bbox`) and claim support. Never fabricate citations.
+5. **Shared Response Deadline (`services/processing/deadline.py`):** Enforce a shared deadline across retrieval, reranking, evidence selection, LLM generation, and citation validation. Return explicitly marked partial results or timeout response on expiry. Measure ingestion duration separately from Q&A latency.
+6. **APIs & SSE (`routes/`):** Document upload/management, SSE processing progress, summaries, Q&A with citations, search.
+7. **Frontend (`frontend/`):** React + Vite (JavaScript), Tailwind CSS, Lucide React, React PDF. Google Material 3 light-mode (`#F8FAFD` bg, `#FFFFFF` cards, `#F0F4F9` secondary, `#E1E5EA` borders, `#1F1F1F` text, `#5F6368` muted, `#0B57D0` accent, Inter/Plus Jakarta Sans). All progress, citations, and metrics must come from real backend responses.
+8. **Benchmarks (`benchmarks/`):** Compare Saransh vs. conventional top-K baseline RAG on identical docs/questions using manually verified ground truth. Never fabricate results.
+
+## 4. Explicitly Out of Scope
+Do NOT implement: multilingual processing, Sarvam integration, translation, audio summaries, custom auth, Redis/Celery, extra microservices, API versioning, Kubernetes, or unsupported document formats.
+
+## 5. Development & Reporting Protocol
+Work incrementally—never generate the entire backend in one operation:
+1. Read docs and inspect existing dependencies/contracts.
+2. Implement only the requested file.
+3. Run an independent test and verify actual output.
+4. Fix failures before integrating and moving to the next module.
+
+For every completed module, report:
+- Files modified
+- Function inputs and outputs
+- Dependencies required
+- Independent test command
+- Expected vs. actual test results
+- Known limitations
+
+Never hardcode credentials. Never fabricate implementation status, test results, or performance metrics.
+
