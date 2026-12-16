@@ -1,20 +1,13 @@
-import { Brand } from '../components/SiteHeader'
-import { useAuth } from '../context/useAuth'
+import { useNavigate } from 'react-router-dom'
+import DocumentUploader from '../components/DocumentUploader'
 
 export default function Dashboard() {
-  const { user, signOut } = useAuth()
-
+  const navigate = useNavigate()
   return (
-    <>
-      <header className="site-header">
-        <Brand to="/dashboard" />
-        <span className="brand-description">AI Document Intelligence</span>
-        <div className="header-actions">
-          <span className="account-email">{user.email}</span>
-          <button className="button button-outline" onClick={signOut}>Log Out</button>
-        </div>
-      </header>
-      <main className="dashboard-panel"><h1>Complex documents. Clear understanding.</h1></main>
-    </>
+    <section className="workspace-home">
+      <h1>Complex documents. Clear understanding.</h1>
+      <p>Analyze large document collections, uncover critical facts, and verify every insight against its source.</p>
+      <DocumentUploader onFiles={(files) => navigate('/dashboard/new', { state: { files } })} />
+    </section>
   )
 }
