@@ -194,3 +194,265 @@ def test_password_protected_pdf_raises_error(tmp_path):
 
     with pytest.raises(PDFTriageError, match="password-protected"):
         classify_pdf(pdf_path)
+
+
+def test_explicit_chapter_heading_is_detected(tmp_path):
+    from backend.services.extraction.text_tables import extract_pdf_blocks
+
+    pdf_path = tmp_path / "chapter_heading.pdf"
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+
+    page.insert_text(
+        (72, 72),
+        "CHAPTER 1: INTRODUCTION",
+        fontsize=11,
+    )
+    page.insert_text(
+        (72, 130),
+        "This is the introductory paragraph of the chapter.",
+        fontsize=10,
+    )
+
+    doc.save(pdf_path)
+    doc.close()
+
+    blocks = extract_pdf_blocks(pdf_path, "11111111-1111-1111-1111-111111111111")
+
+    heading = next(
+        block for block in blocks
+        if "CHAPTER 1" in block.content
+    )
+
+    assert heading.type == "heading"
+    assert heading.content == "CHAPTER 1: INTRODUCTION"
+
+
+def test_large_font_heading_is_detected(tmp_path):
+    from backend.services.extraction.text_tables import extract_pdf_blocks
+
+    pdf_path = tmp_path / "large_heading.pdf"
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+
+    page.insert_text(
+        (72, 72),
+        "Quarterly Performance Overview",
+        fontsize=20,
+    )
+
+    page.insert_text((72, 130), "First body paragraph.", fontsize=10)
+    page.insert_text((72, 150), "Second body paragraph.", fontsize=10)
+    page.insert_text((72, 170), "Third body paragraph.", fontsize=10)
+
+    doc.save(pdf_path)
+    doc.close()
+
+    blocks = extract_pdf_blocks(pdf_path, "11111111-1111-1111-1111-111111111111")
+
+    heading = next(
+        block for block in blocks
+        if "Quarterly Performance Overview" in block.content
+    )
+
+    assert heading.type == "heading"
+
+
+def test_bold_body_text_is_not_automatically_heading(tmp_path):
+    from backend.services.extraction.text_tables import extract_pdf_blocks
+
+    pdf_path = tmp_path / "bold_body.pdf"
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+
+    page.insert_text(
+        (72, 72),
+        "Important financial information",
+        fontname="hebo",
+        fontsize=10,
+    )
+
+    page.insert_text((72, 130), "Normal body paragraph one.", fontsize=10)
+    page.insert_text((72, 150), "Normal body paragraph two.", fontsize=10)
+    page.insert_text((72, 170), "Normal body paragraph three.", fontsize=10)
+
+    doc.save(pdf_path)
+    doc.close()
+
+    blocks = extract_pdf_blocks(pdf_path, "11111111-1111-1111-1111-111111111111")
+
+    bold_block = next(
+        block for block in blocks
+        if "Important financial information" in block.content
+    )
+
+    assert bold_block.type == "text"
+
+
+def test_long_chapter_paragraph_is_not_heading(tmp_path):
+    from backend.services.extraction.text_tables import extract_pdf_blocks
+
+    pdf_path = tmp_path / "long_chapter_paragraph.pdf"
+
+    long_content = (
+        "CHAPTER 5: DATA ANALYSIS AND INTERPRETATION. "
+        "This section examines the financial performance of the company "
+        "using multiple ratios, historical statements, comparative figures, "
+        "and supporting observations. The analysis also discusses the "
+        "limitations of the available information and explains the "
+        "interpretation of the results in detail."
+    )
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+
+    page.insert_textbox(
+        pymupdf.Rect(72, 72, 520, 250),
+        long_content,
+        fontsize=10,
+    )
+
+    doc.save(pdf_path)
+    doc.close()
+
+    blocks = extract_pdf_blocks(pdf_path, "11111111-1111-1111-1111-111111111111")
+
+    chapter_block = next(
+        block for block in blocks
+        if "CHAPTER 5" in block.content
+    )
+
+    assert chapter_block.type == "text"
+    normalised_content = " ".join(chapter_block.content.split())
+    assert "financial performance of the company" in normalised_content
+
+
+def test_heading_classification_preserves_original_content(tmp_path):
+    from backend.services.extraction.text_tables import extract_pdf_blocks
+
+    pdf_path = tmp_path / "preserve_heading.pdf"
+
+    original_heading = "REFERENCES"
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+
+    page.insert_text(
+        (72, 72),
+        original_heading,
+        fontsize=12,
+    )
+
+    doc.save(pdf_path)
+    doc.close()
+
+    blocks = extract_pdf_blocks(pdf_path, "11111111-1111-1111-1111-111111111111")
+
+    heading = next(
+        block for block in blocks
+        if original_heading in block.content
+    )
+
+    assert heading.type == "heading"
+    assert heading.content == original_heading
+
+
+from types import SimpleNamespace
+
+
+def test_failed_table_extraction_is_preserved_as_failed_block():
+    from backend.services.extraction.text_tables import extract_page_blocks
+
+    class BrokenTable:
+        bbox = (72, 100, 400, 250)
+
+        def extract(self):
+            raise RuntimeError("Simulated table extraction failure")
+
+    class FakePage:
+        def find_tables(self):
+            return SimpleNamespace(
+                tables=[BrokenTable()]
+            )
+
+        def get_text(self, mode, sort=False):
+            return {"blocks": []}
+
+    blocks = extract_page_blocks(
+        page=FakePage(),
+        document_id="11111111-1111-1111-1111-111111111111",
+        filename="test.pdf",
+        page_number=1,
+    )
+
+    assert len(blocks) == 1
+
+    failed_block = blocks[0]
+
+    assert failed_block.type == "failed"
+    assert failed_block.page == 1
+    assert failed_block.bbox == [72.0, 100.0, 400.0, 250.0]
+    assert failed_block.reading_order == 0
+    assert "Simulated table extraction failure" in failed_block.content
+
+
+def test_table_detection_failure_does_not_discard_native_text(tmp_path):
+    from unittest.mock import patch
+
+    from backend.services.extraction import text_tables
+
+    document_id = "11111111-1111-1111-1111-111111111111"
+    pdf_path = tmp_path / "table_failure.pdf"
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 72),
+        "This is important native PDF content."
+    )
+    doc.save(pdf_path)
+    doc.close()
+
+    with patch.object(
+        text_tables,
+        "_get_page_tables",
+        side_effect=RuntimeError("Table detection failed"),
+    ):
+        blocks = text_tables.extract_pdf_blocks(
+            pdf_path,
+            document_id,
+        )
+
+    assert any(
+        block.type == "text"
+        and "important native PDF content" in block.content
+        for block in blocks
+    )
+
+    assert any(
+        block.type == "failed"
+        and "Table detection failed" in block.content
+        for block in blocks
+    )
+
+
+def test_empty_page_returns_no_content_blocks(tmp_path):
+    from backend.services.extraction.text_tables import extract_pdf_blocks
+
+    document_id = "11111111-1111-1111-1111-111111111111"
+    pdf_path = tmp_path / "empty.pdf"
+
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.save(pdf_path)
+    doc.close()
+
+    blocks = extract_pdf_blocks(
+        pdf_path,
+        document_id,
+    )
+
+    assert blocks == []
