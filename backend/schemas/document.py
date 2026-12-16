@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import math
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 BlockType = Literal["text", "heading", "table", "ocr_text", "list", "failed"]
 ExtractionMethod = Literal["pymupdf", "paddleocr", "openpyxl", "csv"]
@@ -15,7 +16,7 @@ class StructuredBlock(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    document_id: str = Field(min_length=1, description="Unique document identifier.")
+    document_id: UUID = Field(description="Unique document UUID (serialized as string).")
     filename: str = Field(min_length=1, description="Original source filename.")
     page: int | None = Field(
         default=None,
@@ -49,10 +50,14 @@ class StructuredBlock(BaseModel):
         default=None,
         description="Spreadsheet sheet name; null for PDFs.",
     )
-    row_range: str | None = Field(
+    row_range: list[int] | None = Field(
         default=None,
-        description="Spreadsheet row range (e.g. '1-25'); null for PDFs.",
+        description="1-based inclusive spreadsheet row range [start_row, end_row]; null for PDFs.",
     )
+
+    @field_serializer("document_id")
+    def _serialize_document_id(self, value: UUID) -> str:
+        return str(value)
 
     @field_validator("bbox")
     @classmethod
@@ -77,6 +82,18 @@ class StructuredBlock(BaseModel):
             raise ValueError("confidence must be a finite number between 0 and 1.")
         return value
 
+    @field_validator("row_range")
+    @classmethod
+    def _validate_row_range(cls, value: list[int] | None) -> list[int] | None:
+        if value is None:
+            return None
+        if len(value) != 2:
+            raise ValueError("row_range must contain exactly 2 integers: [start_row, end_row].")
+        start_row, end_row = value
+        if start_row < 1 or end_row < start_row:
+            raise ValueError("row_range must contain two positive integers with end_row >= start_row.")
+        return value
+
     @model_validator(mode="after")
     def _validate_contract_invariants(self) -> StructuredBlock:
         is_spreadsheet = self.extraction_method in _SPREADSHEET_METHODS
@@ -86,8 +103,8 @@ class StructuredBlock(BaseModel):
                 raise ValueError("Spreadsheet blocks must have page=null.")
             if not self.sheet_name:
                 raise ValueError("Spreadsheet blocks must provide a non-empty sheet_name.")
-            if not self.row_range:
-                raise ValueError("Spreadsheet blocks must provide a non-empty row_range.")
+            if self.row_range is None:
+                raise ValueError("Spreadsheet blocks must provide a [start_row, end_row] row_range.")
             if self.bbox is not None:
                 raise ValueError("Spreadsheet blocks must have bbox=null.")
         else:
@@ -109,7 +126,7 @@ class StructuredBlock(BaseModel):
 
 def validate_unique_block_ids(blocks: list[StructuredBlock]) -> list[StructuredBlock]:
     """Verify that block_id values are unique within each document_id."""
-    seen: dict[str, set[str]] = {}
+    seen: dict[UUID, set[str]] = {}
     for block in blocks:
         doc_blocks = seen.setdefault(block.document_id, set())
         if block.block_id in doc_blocks:
@@ -118,4 +135,3 @@ def validate_unique_block_ids(blocks: list[StructuredBlock]) -> list[StructuredB
             )
         doc_blocks.add(block.block_id)
     return blocks
-
