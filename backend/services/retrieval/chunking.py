@@ -13,6 +13,8 @@ _SARANSH_CHUNK_NAMESPACE = uuid5(NAMESPACE_URL, "https://saransh.ai/chunks/v1")
 class Tokenizer(Protocol):
     """Configurable tokenizer interface for chunk sizing and splitting."""
 
+    is_exact: bool
+
     def tokenize(self, text: str) -> list[str]:
         """Split text into token units."""
         ...
@@ -27,7 +29,9 @@ class Tokenizer(Protocol):
 
 
 class WhitespaceApproxTokenizer:
-    """Fast whitespace-word approximation (not an exact BPE/WordPiece tokenizer)."""
+    """Fast whitespace-word approximation (is_exact=False; not a model tokenizer)."""
+
+    is_exact: bool = False
 
     def tokenize(self, text: str) -> list[str]:
         return text.split()
@@ -59,6 +63,7 @@ class DocumentChunk(BaseModel):
     sheet_name: str | None = None
     row_range: list[int] | None = None
     token_count: int = Field(ge=1)
+    token_count_is_exact: bool = False
     chunk_type: Literal["text", "table"] = "text"
 
     @field_validator("row_range")
@@ -157,22 +162,25 @@ def _split_oversized_table_row(
     target_tokens: int,
     tokenizer: Tokenizer,
 ) -> list[str]:
-    """Split a single oversized Markdown row across chunks without losing column context."""
-    header_tokens = sum(tokenizer.count_tokens(h) for h in header_lines)
-    budget = max(8, target_tokens - header_tokens)
-
+    """Split an oversized Markdown row/cell while preserving headers and column context."""
+    header_tokens = tokenizer.count_tokens("\n".join(header_lines))
     cells = _parse_markdown_cells(row)
     col_count = max(1, len(cells))
     row_key = cells[0] if cells else ""
 
-    # Distribute each oversized cell into token-bounded segments while keeping column alignment
+    # Estimate overhead for "| ... | ... |" + repeated row_key
+    pipe_overhead = col_count * 2 + 2
+    row_key_tokens = tokenizer.count_tokens(f"{row_key} (cont.)") if row_key else 0
+    available = max(4, target_tokens - header_tokens - pipe_overhead - row_key_tokens)
+
+    # Distribute token budget across columns that exceed a fair share
+    per_cell_budget = max(2, available // col_count)
     segments_per_col: list[list[str]] = []
-    for idx, cell in enumerate(cells):
-        cell_budget = max(4, budget - (tokenizer.count_tokens(row_key) if idx > 0 else 0) - col_count * 2)
-        if tokenizer.count_tokens(cell) <= cell_budget:
+    for cell in cells:
+        if tokenizer.count_tokens(cell) <= per_cell_budget:
             segments_per_col.append([cell])
         else:
-            segments_per_col.append(_split_text_tokens(cell, cell_budget, 0, tokenizer))
+            segments_per_col.append(_split_text_tokens(cell, per_cell_budget, 0, tokenizer))
 
     max_parts = max(len(segs) for segs in segments_per_col)
     if max_parts <= 1:
@@ -193,6 +201,47 @@ def _split_oversized_table_row(
     return out_chunks
 
 
+def _split_rows_for_subtable(
+    header_lines: list[str],
+    data_lines: list[str],
+    target_tokens: int,
+    tokenizer: Tokenizer,
+) -> list[str]:
+    """Split data rows under a fixed header that already fits within target_tokens."""
+    if not data_lines:
+        return ["\n".join(header_lines)]
+
+    chunks: list[str] = []
+    current_rows: list[str] = []
+
+    for row in data_lines:
+        single_row_table = "\n".join([*header_lines, row])
+        if tokenizer.count_tokens(single_row_table) > target_tokens:
+            if current_rows:
+                chunks.append("\n".join([*header_lines, *current_rows]))
+                current_rows = []
+            chunks.extend(_split_oversized_table_row(row, header_lines, target_tokens, tokenizer))
+            continue
+
+        candidate = "\n".join([*header_lines, *current_rows, row])
+        if current_rows and tokenizer.count_tokens(candidate) > target_tokens:
+            chunks.append("\n".join([*header_lines, *current_rows]))
+            current_rows = [row]
+        else:
+            current_rows.append(row)
+
+    if current_rows:
+        chunks.append("\n".join([*header_lines, *current_rows]))
+
+    return chunks
+
+
+def _build_subtable_header(headers: list[str], col_indices: list[int]) -> list[str]:
+    selected = [headers[i] for i in col_indices]
+    sep = ["---" for _ in col_indices]
+    return [_format_markdown_row(selected), _format_markdown_row(sep)]
+
+
 def _split_markdown_table(
     content: str,
     target_tokens: int,
@@ -201,46 +250,96 @@ def _split_markdown_table(
     lines = [line.rstrip() for line in content.splitlines() if line.strip()]
     if not lines:
         return []
-    if tokenizer.count_tokens(content) <= target_tokens:
+    if tokenizer.count_tokens("\n".join(lines)) <= target_tokens:
         return ["\n".join(lines)]
 
     if len(lines) >= 2 and "---" in lines[1]:
-        header_lines = lines[:2]
+        raw_header = lines[0]
         data_lines = lines[2:]
     else:
-        header_lines = lines[:1]
+        raw_header = lines[0]
         data_lines = lines[1:]
 
-    if not data_lines:
-        return ["\n".join(header_lines)]
+    headers = _parse_markdown_cells(raw_header)
+    col_count = len(headers)
 
-    header_tokens = sum(tokenizer.count_tokens(h) for h in header_lines)
-    chunks: list[str] = []
-    current_rows: list[str] = []
-    current_tokens = header_tokens
+    # Minimum skeleton for a 2-column (or 1-column) Markdown table + 1 row
+    min_skeleton = "| A | B |\n| --- | --- |\n| 1 | 2 |" if col_count > 1 else "| A |\n| --- |\n| 1 |"
+    if tokenizer.count_tokens(min_skeleton) > target_tokens:
+        raise ValueError(
+            f"Impossible chunk configuration: target_tokens={target_tokens} is too small "
+            "to represent a Markdown table."
+        )
 
-    for row in data_lines:
-        row_tokens = tokenizer.count_tokens(row)
-        if header_tokens + row_tokens > target_tokens:
-            if current_rows:
-                chunks.append("\n".join([*header_lines, *current_rows]))
-                current_rows = []
-                current_tokens = header_tokens
-            chunks.extend(_split_oversized_table_row(row, header_lines, target_tokens, tokenizer))
-            continue
+    # 1. Handle individually oversized column headers without losing content
+    extra_header_chunks: list[str] = []
+    compact_headers = list(headers)
+    # Reserve space for "| <id> | <col> |\n| --- | --- |\n| <v> | <v> |"
+    max_single_header_tokens = max(2, (target_tokens - 12) // 2)
+    for idx, h_text in enumerate(headers):
+        if tokenizer.count_tokens(h_text) > max_single_header_tokens:
+            label = f"[Col {idx + 1}]"
+            prefix = f"Table Column {idx + 1} Header:"
+            prefix_tokens = tokenizer.count_tokens(prefix)
+            seg_budget = max(1, target_tokens - prefix_tokens)
+            for seg in _split_text_tokens(h_text, seg_budget, 0, tokenizer):
+                extra_header_chunks.append(f"{prefix} {seg}")
+            short_tokens = tokenizer.tokenize(h_text)[: max(1, max_single_header_tokens - 2)]
+            compact_headers[idx] = f"{tokenizer.detokenize(short_tokens)} {label}"
 
-        if current_rows and current_tokens + row_tokens > target_tokens:
-            chunks.append("\n".join([*header_lines, *current_rows]))
-            current_rows = [row]
-            current_tokens = header_tokens + row_tokens
-        else:
-            current_rows.append(row)
-            current_tokens += row_tokens
+    # Verify even a 2-column header (col 0 + col k) fits with room for data
+    header_lines = _build_subtable_header(compact_headers, list(range(col_count)))
+    if tokenizer.count_tokens("\n".join([*header_lines, "| x |"])) <= target_tokens:
+        return [
+            *extra_header_chunks,
+            *_split_rows_for_subtable(header_lines, data_lines, target_tokens, tokenizer),
+        ]
 
-    if current_rows:
-        chunks.append("\n".join([*header_lines, *current_rows]))
+    # 2. Split wide tables into column groups, always preserving col 0 (row identifier)
+    parsed_rows = [_parse_markdown_cells(r) for r in data_lines]
+    col_groups: list[list[int]] = []
+    if col_count == 1:
+        col_groups = [[0]]
+    else:
+        current_group: list[int] = [0]
+        for col_idx in range(1, col_count):
+            candidate_group = [*current_group, col_idx]
+            candidate_header = _build_subtable_header(compact_headers, candidate_group)
+            max_row_tokens = max(
+                (
+                    tokenizer.count_tokens(
+                        _format_markdown_row([r[i] if i < len(r) else "" for i in candidate_group])
+                    )
+                    for r in parsed_rows
+                ),
+                default=4,
+            )
+            if (
+                len(current_group) > 1
+                and tokenizer.count_tokens("\n".join(candidate_header)) + max_row_tokens
+                > target_tokens
+            ):
+                col_groups.append(current_group)
+                current_group = [0, col_idx]
+            else:
+                current_group = candidate_group
+        col_groups.append(current_group)
 
-    return chunks
+    out_chunks: list[str] = [*extra_header_chunks]
+    for group in col_groups:
+        sub_header = _build_subtable_header(compact_headers, group)
+        if tokenizer.count_tokens("\n".join(sub_header)) >= target_tokens:
+            raise ValueError(
+                f"Impossible chunk configuration: target_tokens={target_tokens} cannot fit "
+                "even a single column-group table header."
+            )
+        sub_rows = [
+            _format_markdown_row([r[i] if i < len(r) else "" for i in group])
+            for r in parsed_rows
+        ]
+        out_chunks.extend(_split_rows_for_subtable(sub_header, sub_rows, target_tokens, tokenizer))
+
+    return out_chunks
 
 
 def chunk_blocks(
@@ -250,15 +349,7 @@ def chunk_blocks(
     overlap_tokens: int = 50,
     tokenizer: Tokenizer | None = None,
 ) -> list[DocumentChunk]:
-    """Chunk validated StructuredBlock objects into source-preserving DocumentChunks.
-
-    Guarantees:
-    - Validates per-document block_id uniqueness.
-    - Respects (page / sheet_order, reading_order).
-    - Never combines content across documents, pages, or sheets.
-    - Repeats Markdown headers when splitting large tables or oversized rows.
-    - Preserves contributing block IDs, page/sheet refs, and bounding boxes.
-    """
+    """Chunk validated StructuredBlock objects into source-preserving DocumentChunks."""
     if target_tokens < 1:
         raise ValueError("target_tokens must be >= 1.")
     if overlap_tokens < 0 or overlap_tokens >= target_tokens:
@@ -267,6 +358,7 @@ def chunk_blocks(
         return []
 
     tok = tokenizer or _DEFAULT_TOKENIZER
+    is_exact = bool(getattr(tok, "is_exact", False))
     validate_unique_block_ids(blocks)
 
     docs: dict[str, list[StructuredBlock]] = {}
@@ -321,6 +413,7 @@ def chunk_blocks(
                         sheet_name=sheet_name,
                         row_range=first.row_range,
                         token_count=max(1, tok.count_tokens(merged_text)),
+                        token_count_is_exact=is_exact,
                         chunk_type="text",
                     )
                 )
@@ -355,6 +448,7 @@ def chunk_blocks(
                                 sheet_name=sheet_name,
                                 row_range=block.row_range,
                                 token_count=max(1, tok.count_tokens(table_part)),
+                                token_count_is_exact=is_exact,
                                 chunk_type="table",
                             )
                         )
@@ -388,6 +482,7 @@ def chunk_blocks(
                                 sheet_name=sheet_name,
                                 row_range=block.row_range,
                                 token_count=max(1, tok.count_tokens(piece)),
+                                token_count_is_exact=is_exact,
                                 chunk_type="text",
                             )
                         )

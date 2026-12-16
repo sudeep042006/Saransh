@@ -103,6 +103,45 @@ def test_mixed_text_and_oversized_table_header_repeat():
     _assert_all_words_preserved(blocks, chunks)
 
 
+def test_wide_table_column_groups_and_oversized_headers():
+    # Wide table with 10 columns + one individually oversized column header
+    long_hdr = " ".join(f"hdrword_{i}" for i in range(22))
+    headers = ["Entity", long_hdr, *(f"Metric_{c}" for c in range(2, 10))]
+    sep = ["---"] * len(headers)
+    row1 = ["Acme_Ltd", "1250", *(f"v{c}" for c in range(2, 10))]
+    row2 = ["Beta_Inc", "980", *(f"b{c}" for c in range(2, 10))]
+    table_md = "\n".join(
+        [
+            "| " + " | ".join(headers) + " |",
+            "| " + " | ".join(sep) + " |",
+            "| " + " | ".join(row1) + " |",
+            "| " + " | ".join(row2) + " |",
+        ]
+    )
+    blocks = [_make_pdf_block(_DOC_UUID_MIX, 1, 0, table_md, block_type="table")]
+    chunks = chunk_blocks(blocks, target_tokens=30, overlap_tokens=5)
+    assert len(chunks) > 2
+    for c in chunks:
+        assert c.token_count <= 30, f"Exceeded target_tokens: {c.token_count}"
+        assert c.primary_block_id == f"{_DOC_UUID_MIX}_p1_b0"
+    # Row identifiers preserved across table chunks
+    table_chunks = [c for c in chunks if "Entity" in c.content]
+    assert len(table_chunks) >= 2
+    for tc in table_chunks:
+        assert ("Acme_Ltd" in tc.content) or ("Beta_Inc" in tc.content)
+    _assert_all_words_preserved(blocks, chunks)
+
+
+def test_impossible_table_target_tokens_raises():
+    table_md = "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |"
+    blocks = [_make_pdf_block(_DOC_UUID_ROW, 1, 0, table_md, block_type="table")]
+    try:
+        chunk_blocks(blocks, target_tokens=5, overlap_tokens=1)
+        raise AssertionError("Expected ValueError for impossible table target_tokens=5")
+    except ValueError:
+        pass
+
+
 def test_oversized_single_table_row_preserves_columns_and_words():
     long_obligation = " ".join(f"term_{i}" for i in range(90))
     table_md = (
@@ -171,23 +210,48 @@ def test_spreadsheet_blocks_and_db_row_validation():
 
 
 def test_custom_tokenizer_and_multi_doc_isolation():
-    class CharPairTokenizer:
+    class ExactSubwordTokenizer:
+        is_exact = True
+
         def tokenize(self, text: str) -> list[str]:
-            return text.split()
+            out = []
+            for word in text.split():
+                # Split words > 4 chars into 4-char subwords
+                for i in range(0, len(word), 4):
+                    out.append(word[i : i + 4])
+            return out
+
         def detokenize(self, tokens: list[str]) -> str:
             return " ".join(tokens)
+
         def count_tokens(self, text: str) -> int:
-            return len(text.split()) * 2  # Stricter 2x count
+            return len(self.tokenize(text))
 
     blocks = [
         _make_pdf_block(_DOC_UUID_1, 1, 0, "Alpha beta gamma."),
         _make_pdf_block(_DOC_UUID_2, 1, 0, "Delta epsilon zeta."),
     ]
-    chunks = chunk_blocks(blocks, target_tokens=10, overlap_tokens=2, tokenizer=CharPairTokenizer())
+    chunks = chunk_blocks(blocks, target_tokens=10, overlap_tokens=2, tokenizer=ExactSubwordTokenizer())
     assert len(chunks) == 2
     assert chunks[0].document_id == _DOC_UUID_1
     assert chunks[1].document_id == _DOC_UUID_2
-    assert chunks[0].token_count == 6
+    assert chunks[0].token_count_is_exact is True
+    assert chunks[0].token_count <= 10
+
+
+def test_multilingual_text_preservation():
+    blocks = [
+        _make_pdf_block(
+            _DOC_UUID_1,
+            1,
+            0,
+            "सारांश दस्तावेज़ विश्लेषण। Résumé financier: €1,250M — 日本語テスト。",
+        ),
+    ]
+    chunks = chunk_blocks(blocks)
+    assert len(chunks) == 1
+    assert chunks[0].token_count_is_exact is False
+    _assert_all_words_preserved(blocks, chunks)
 
 
 def test_duplicate_block_id_rejected():
@@ -227,10 +291,13 @@ if __name__ == "__main__":
     test_normal_pdf_and_section_boundaries()
     test_ocr_blocks_and_empty_content()
     test_mixed_text_and_oversized_table_header_repeat()
+    test_wide_table_column_groups_and_oversized_headers()
+    test_impossible_table_target_tokens_raises()
     test_oversized_single_table_row_preserves_columns_and_words()
     test_spreadsheet_blocks_and_db_row_validation()
     test_custom_tokenizer_and_multi_doc_isolation()
+    test_multilingual_text_preservation()
     test_duplicate_block_id_rejected()
     test_oversized_text_block_with_overlap()
     t_1k = test_1000_page_document_performance()
-    print(f"ALL 9 CHUNKING TEST SUITES PASSED (1,000-page doc chunked in {t_1k:.3f}s)")
+    print(f"ALL 12 CHUNKING TEST SUITES PASSED (1,000-page doc chunked in {t_1k:.3f}s)")

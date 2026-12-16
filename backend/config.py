@@ -31,6 +31,18 @@ class Settings(BaseSettings):
         validation_alias="CORS_ORIGINS",
     )
 
+    gemini_api_key: str = Field(default="", validation_alias="GEMINI_API_KEY")
+    openrouter_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("OPENROUTER_API", "OPENROUTER_API_KEY"),
+    )
+    gemini_model: str = Field(default="gemini-3.5-flash-lite", validation_alias="GEMINI_MODEL")
+    openrouter_model: str = Field(
+        default="openrouter/free",
+        validation_alias="OPENROUTER_MODEL",
+    )
+    llm_timeout_seconds: float = Field(default=30.0, validation_alias="LLM_TIMEOUT_SECONDS")
+
     @property
     def resolved_jwks_url(self) -> str:
         """Return explicit JWKS URL or derive it from SUPABASE_URL."""
