@@ -7,7 +7,7 @@ export function Brand({ to = '/' }) {
 
 export default function SiteHeader({ landing = false }) {
   return (
-    <header className="site-header">
+    <header className={landing ? "site-header landing-header" : "site-header"}>
       <Brand />
       <span className="brand-description">AI Document Intelligence</span>
       {landing && (
