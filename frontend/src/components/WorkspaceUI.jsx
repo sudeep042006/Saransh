@@ -1,0 +1,28 @@
+import { ArrowUpRight, FileText } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { statusLabels, workspaceService } from '../services/workspaces'
+
+export function Notice({ children, tone = 'info' }) {
+  return <div className={'ws-notice ' + tone} role={tone === 'error' ? 'alert' : 'status'}>{children}</div>
+}
+
+export function StatusBadge({ workspace }) {
+  const { status } = workspaceService.progress(workspace)
+  return <span className={'ws-status ' + status}>{statusLabels[status]}</span>
+}
+
+export function CitationLink({ workspaceId, source }) {
+  const params = new URLSearchParams({ document: source.documentId, citation: source.id })
+  const location = source.page ? 'Page ' + source.page
+    : source.rows ? [source.sheet, 'Rows ' + source.rows.join('–')].filter(Boolean).join(' · ') : source.sheet
+  return <Link className="ws-citation" to={'/dashboard/workspaces/' + workspaceId + '/documents?' + params}>
+    <FileText size={16} aria-hidden="true" /><span>{source.filename}{location && <small>{location}</small>}</span><ArrowUpRight size={15} aria-hidden="true" />
+  </Link>
+}
+
+export function DataTable({ columns, rows }) {
+  return <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="Data table">
+    <table className="ws-table"><thead><tr>{columns.map((column, index) => <th scope="col" key={index}>{column}</th>)}</tr></thead>
+      <tbody>{rows.map((row, index) => <tr key={index}>{columns.map((_, column) => <td key={column}>{row[column]}</td>)}</tr>)}</tbody></table>
+  </div>
+}
