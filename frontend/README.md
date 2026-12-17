@@ -1,9 +1,11 @@
 # Saransh frontend
 
-Run `npm ci`, copy `.env.example` to `.env.local`, and set `VITE_API_BASE_URL` to the existing FastAPI auth service. Start Vite with `npm run dev`.
+Run `npm ci`, copy `.env.example` to `.env.local`, and set `VITE_API_BASE_URL` to the integrated FastAPI server or the path to a same-origin API proxy. Start Vite with `npm run dev`. When running the services on separate origins, the frontend origin must be allowed by FastAPI's CORS configuration.
 
-The signed-in dashboard keeps workspaces and original files in IndexedDB, scoped to the signed-in user in the current browser. Files are local to that browser profile. The workspace service in `src/services/workspaces.js` implements the JSDoc view contract in `src/services/workspaceTypes.js`. Future integration can replace that adapter with backend workspace storage, document uploads, and processing/analysis data. The existing auth client continues to use FastAPI.
+The signed-in workspace uses FastAPI for workspace and document persistence, processing, evidence, search, summaries, and Q&A. Document previews use signed storage URLs. Processing polls the authenticated workspace progress endpoint and resumes on refresh.
 
-Open **My Workspaces → Open Demo** to exercise the fictional Northstar sources, summary, contradictions, tables, and question presets. Switch between sample processing snapshots in the **Processing** tab. Files added to regular workspaces can be previewed locally. Analysis and Q&A await backend integration.
+The workspace contract exposes create, list, and read operations. Rename, star, delete, extracted-table retrieval, and saving a contradiction review are unavailable. The app accepts PDF, XLSX, and CSV files, and only offers processing for PDFs. Summaries are generated on demand because the backend has no summary-read endpoint.
+
+Open **My Workspaces → Open Demo** to explore fictional results in memory. The demo never writes to the backend. Settings are saved as browser preferences.
 
 Run `npm run lint` and `npm run build` for frontend checks.

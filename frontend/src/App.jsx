@@ -7,6 +7,7 @@ import Login from './pages/Login'
 import Register from './pages/Register'
 import ContradictionAlert from './components/ContradictionAlert'
 import EvidencePanel from './components/EvidencePanel'
+import LiveViews from './components/LiveViews'
 import ProcessingTracker from './components/ProcessingTracker'
 import SummaryPanel, { Insights } from './components/SummaryPanel'
 import WorkspaceShell from './components/WorkspaceShell'
@@ -56,13 +57,13 @@ export default function App() {
             <Route path="new" element={<CreateWorkspace />} />
             <Route path="workspaces" element={<WorkspaceHistory />} />
             <Route path="workspaces/:id" element={<Workspace />}>
-              <Route index element={<SummaryPanel />} />
+              <Route index element={<LiveViews view="overview"><SummaryPanel /></LiveViews>} />
               <Route path="documents" element={<EvidencePanel />} />
-              <Route path="insights" element={<Insights />} />
-              <Route path="contradictions" element={<ContradictionAlert />} />
-              <Route path="tables" element={<WorkspaceTables />} />
-              <Route path="chat" element={<WorkspaceChat />} />
-              <Route path="processing" element={<ProcessingTracker />} />
+              <Route path="insights" element={<LiveViews view="insights"><Insights /></LiveViews>} />
+              <Route path="contradictions" element={<LiveViews view="contradictions"><ContradictionAlert /></LiveViews>} />
+              <Route path="tables" element={<LiveViews view="tables"><WorkspaceTables /></LiveViews>} />
+              <Route path="chat" element={<LiveViews view="chat"><WorkspaceChat /></LiveViews>} />
+              <Route path="processing" element={<LiveViews view="processing"><ProcessingTracker /></LiveViews>} />
             </Route>
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

@@ -6,7 +6,7 @@ import { Notice } from './WorkspaceUI'
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href
 
-export default function PDFViewer({ file, citation }) {
+export default function PDFViewer({ file, citation, onPreviewError }) {
   const [page, setPage] = useState(citation?.page ?? 1)
   const [total, setTotal] = useState(null)
   const [viewport, setViewport] = useState(null)
@@ -42,8 +42,10 @@ export default function PDFViewer({ file, citation }) {
     </div>
     <div ref={reader} className="ws-reader-body" tabIndex={0} role="region" aria-label="PDF page preview">
       <Document file={file} loading={<Notice>Loading PDF…</Notice>} error={<Notice tone="error">This PDF could not be opened. Download the original to inspect it.</Notice>}
+        onLoadError={onPreviewError} onSourceError={onPreviewError}
         onLoadSuccess={({ numPages }) => { setTotal(numPages); setPage((current) => Math.min(current, numPages)) }}>
         <Page pageNumber={page} width={pageWidth} renderAnnotationLayer={false}
+          onLoadError={onPreviewError} onRenderError={onPreviewError}
           onLoadSuccess={(loadedPage) => {
             const dimensions = loadedPage.getViewport({ scale: 1 })
             setViewport({ page: loadedPage.pageNumber, width: dimensions.width, height: dimensions.height })

@@ -42,10 +42,10 @@ export default function Settings() {
       <label className="ws-setting-row"><span>Default workspace history view</span><select value={preferences.historyView} onChange={(event) => change('historyView', event.target.value)}><option value="list">List</option><option value="grid">Grid</option></select></label>
     </SettingsSection>
     <SettingsSection icon={Shield} title="Privacy & data">
-      <p>Workspace files and preferences are saved in this browser profile. Clearing site data removes these local copies.</p>
+      <p>Workspace files are stored through Saransh. Interface preferences are saved in this browser profile.</p>
     </SettingsSection>
     <SettingsSection icon={Info} title="Application">
-      <p><strong>Saransh</strong> · AI Document Intelligence</p><p>Demo workspaces contain fictional documents and sample results. Analysis for your own files requires a connected processing service.</p>
+      <p><strong>Saransh</strong> · AI Document Intelligence</p><p>Demo workspaces contain fictional documents and sample results. Spreadsheet processing is currently unavailable.</p>
     </SettingsSection>
   </div>
 }
