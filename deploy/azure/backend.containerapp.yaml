@@ -70,6 +70,8 @@ properties:
             value: "16"
           - name: DB_WRITE_BATCH_SIZE
             value: "150"
+          - name: VECTOR_WRITE_BATCH_SIZE
+            value: "25"
           - name: FACT_BATCH_SIZE
             value: "8"
           - name: FACT_MAX_BATCH_CHARS

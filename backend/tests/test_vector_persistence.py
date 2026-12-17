@@ -190,7 +190,7 @@ def test_bulk_rpc_batching_default_16_and_resumable_retry():
 
     # Fail on 1st RPC call (batch 0 of 16); batch 1 (4 chunks) succeeds
     client = _InMemoryBulkRPCClient(ws_id, doc_id, chunks, fail_on_rpc_call=1)
-    repo = DocumentRepository(client)
+    repo = DocumentRepository(client, vector_write_batch_size=16)
     engine = get_embedding_engine()
 
     persisted1, failures1 = repo.embed_and_persist_document_chunks(

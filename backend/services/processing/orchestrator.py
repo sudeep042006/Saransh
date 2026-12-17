@@ -17,6 +17,7 @@ from backend.database.supabase_client import (
     get_supabase_client,
     get_user_scoped_client,
 )
+from backend.schemas.document import StructuredBlock
 from backend.services.intelligence.contradiction import detect_contradictions
 from backend.services.intelligence.fact_extractor import extract_facts_from_blocks
 from backend.services.processing.pipeline import (
@@ -83,6 +84,19 @@ def _update_doc_progress(
     )
 
 
+def _update_doc_progress_safe(
+    user_client,
+    fallback_client,
+    workspace_id: str,
+    document_id: str,
+    **kwargs,
+) -> None:
+    try:
+        _update_doc_progress(user_client, workspace_id, document_id, **kwargs)
+    except Exception:
+        _update_doc_progress(fallback_client, workspace_id, document_id, **kwargs)
+
+
 async def run_document_pipeline(
     *,
     workspace_id: str,
@@ -124,113 +138,154 @@ async def run_document_pipeline(
                 f"Unsupported document format '{ext or 'unknown'}'. Supported: .pdf, .xlsx, .csv."
             )
 
-        await asyncio.to_thread(
-            _update_doc_progress,
-            user_client,
-            workspace_id,
-            document_id,
-            status="triaging",
-            progress=10,
-            stage="stage_a_triage",
-        )
-
-        raw_bytes = await asyncio.to_thread(
-            download_from_storage,
-            storage_client,
-            doc["storage_path"],
-            doc.get("storage_bucket") or get_storage_bucket_name(),
-        )
-
-        await asyncio.to_thread(
-            _update_doc_progress,
-            user_client,
-            workspace_id,
-            document_id,
-            status="extracting",
-            progress=25,
-            stage="stage_b_unified_extraction",
-        )
-
-        with tempfile.TemporaryDirectory(prefix="saransh_proc_") as tmp_dir:
-            doc_path = Path(tmp_dir) / Path(filename).name
-            doc_path.write_bytes(raw_bytes)
-            agg = await process_document(
-                file_path=doc_path,
-                document_id=UUID(document_id),
-                filename=filename,
-            )
-
-        blocks = agg.blocks
-        failed_regions = agg.failed_blocks
-
-        await asyncio.to_thread(
-            _update_doc_progress,
-            user_client,
-            workspace_id,
-            document_id,
-            status="aggregating",
-            progress=45,
-            stage="stage_e_chunking_and_persistence",
-            processed_pages=agg.processed_pages if agg.processed_pages is not None else 0,
-            page_count=agg.page_count,
-            failed_regions_count=failed_regions,
-        )
-
-        if agg.is_empty:
-            duration_ms = round((time.perf_counter() - t0) * 1000)
-            await asyncio.to_thread(
-                _update_doc_progress,
-                user_client,
-                workspace_id,
-                document_id,
-                status="completed",
-                progress=100,
-                stage="completed_empty",
-                processed_pages=0,
-                page_count=agg.page_count,
-                failed_regions_count=0,
-                ingestion_duration_ms=duration_ms,
-            )
-            return {
-                "document_id": document_id,
-                "blocks_persisted": 0,
-                "chunks_persisted": 0,
-                "embeddings_persisted": 0,
-                "facts_persisted": 0,
-                "contradictions_found": 0,
-                "duration_ms": duration_ms,
-                "is_empty": True,
-            }
+        doc_repo = DocumentRepository(user_client)
+        existing_block_rows = await asyncio.to_thread(doc_repo.list_blocks, workspace_id, document_id)
+        existing_chunk_rows = await asyncio.to_thread(doc_repo.list_chunks, workspace_id, document_id) if existing_block_rows else []
 
         engine = await asyncio.to_thread(get_embedding_engine)
-        chunks = await asyncio.to_thread(
-            chunk_blocks,
-            blocks,
-            target_tokens=400,
-            overlap_tokens=50,
-            tokenizer=engine.tokenizer,
-        )
 
-        doc_repo = DocumentRepository(user_client)
-        persist_res = await asyncio.to_thread(
-            doc_repo.persist_document_extraction,
-            workspace_id,
-            document_id,
-            blocks,
-            chunks,
-            user_id=user_id,
-        )
-        if not persist_res.ok:
-            raise RuntimeError("Failed to persist extracted blocks or chunks.")
+        if existing_block_rows and existing_chunk_rows:
+            blocks = [
+                StructuredBlock(
+                    document_id=r["document_id"],
+                    filename=r["filename"],
+                    page=r.get("page"),
+                    block_id=r["block_id"],
+                    type=r["type"],
+                    content=r["content"],
+                    bbox=r.get("bbox"),
+                    reading_order=r["reading_order"],
+                    extraction_method=r["extraction_method"],
+                    confidence=r.get("confidence"),
+                    sheet_name=r.get("sheet_name"),
+                    row_range=r.get("row_range"),
+                )
+                for r in existing_block_rows
+            ]
+            pages_seen = {b.page for b in blocks if b.page is not None}
+            processed_pages_val = len(pages_seen)
+            page_count_val = max(pages_seen) if pages_seen else None
+            failed_regions = sum(1 for b in blocks if b.type == "failed")
+            blocks_persisted_count = len(existing_block_rows)
+            chunks_persisted_count = len(existing_chunk_rows)
+        else:
+            await asyncio.to_thread(
+                _update_doc_progress_safe,
+                user_client,
+                storage_client,
+                workspace_id,
+                document_id,
+                status="triaging",
+                progress=10,
+                stage="stage_a_triage",
+            )
+
+            raw_bytes = await asyncio.to_thread(
+                download_from_storage,
+                storage_client,
+                doc["storage_path"],
+                doc.get("storage_bucket") or get_storage_bucket_name(),
+            )
+
+            await asyncio.to_thread(
+                _update_doc_progress_safe,
+                user_client,
+                storage_client,
+                workspace_id,
+                document_id,
+                status="extracting",
+                progress=25,
+                stage="stage_b_unified_extraction",
+            )
+
+            with tempfile.TemporaryDirectory(prefix="saransh_proc_") as tmp_dir:
+                doc_path = Path(tmp_dir) / Path(filename).name
+                doc_path.write_bytes(raw_bytes)
+                agg = await process_document(
+                    file_path=doc_path,
+                    document_id=UUID(document_id),
+                    filename=filename,
+                )
+
+            blocks = agg.blocks
+            failed_regions = agg.failed_blocks
+            processed_pages_val = agg.processed_pages if agg.processed_pages is not None else 0
+            page_count_val = agg.page_count
+
+            await asyncio.to_thread(
+                _update_doc_progress_safe,
+                user_client,
+                storage_client,
+                workspace_id,
+                document_id,
+                status="aggregating",
+                progress=45,
+                stage="stage_e_chunking_and_persistence",
+                processed_pages=processed_pages_val,
+                page_count=page_count_val,
+                failed_regions_count=failed_regions,
+            )
+
+            if agg.is_empty:
+                duration_ms = round((time.perf_counter() - t0) * 1000)
+                await asyncio.to_thread(
+                    _update_doc_progress_safe,
+                    user_client,
+                    storage_client,
+                    workspace_id,
+                    document_id,
+                    status="completed",
+                    progress=100,
+                    stage="completed_empty",
+                    processed_pages=0,
+                    page_count=page_count_val,
+                    failed_regions_count=0,
+                    ingestion_duration_ms=duration_ms,
+                )
+                return {
+                    "document_id": document_id,
+                    "blocks_persisted": 0,
+                    "chunks_persisted": 0,
+                    "embeddings_persisted": 0,
+                    "facts_persisted": 0,
+                    "contradictions_found": 0,
+                    "duration_ms": duration_ms,
+                    "is_empty": True,
+                }
+
+            chunks = await asyncio.to_thread(
+                chunk_blocks,
+                blocks,
+                target_tokens=400,
+                overlap_tokens=50,
+                tokenizer=engine.tokenizer,
+            )
+
+            persist_res = await asyncio.to_thread(
+                doc_repo.persist_document_extraction,
+                workspace_id,
+                document_id,
+                blocks,
+                chunks,
+                user_id=user_id,
+            )
+            if not persist_res.ok:
+                raise RuntimeError("Failed to persist extracted blocks or chunks.")
+            blocks_persisted_count = persist_res.blocks_persisted
+            chunks_persisted_count = persist_res.chunks_persisted
 
         await asyncio.to_thread(
-            _update_doc_progress,
+            _update_doc_progress_safe,
             user_client,
+            storage_client,
             workspace_id,
             document_id,
             status="indexing",
             progress=65,
             stage="path_a_vector_indexing",
+            processed_pages=processed_pages_val,
+            page_count=page_count_val,
+            failed_regions_count=failed_regions,
         )
 
         emb_count, emb_failures = await asyncio.to_thread(
@@ -242,6 +297,16 @@ async def run_document_pipeline(
         )
         if emb_failures:
             raise RuntimeError(f"Vector indexing failed: {emb_failures[0].error}")
+
+        remaining_unindexed = await asyncio.to_thread(
+            doc_repo.get_chunks_missing_embeddings,
+            workspace_id,
+            document_id,
+            user_id=user_id,
+            limit=1,
+        )
+        if remaining_unindexed:
+            raise RuntimeError("Vector indexing incomplete: unindexed chunks remain.")
 
         facts_count = 0
         contradictions_count = 0
@@ -292,23 +357,24 @@ async def run_document_pipeline(
 
         duration_ms = round((time.perf_counter() - t0) * 1000)
         await asyncio.to_thread(
-            _update_doc_progress,
+            _update_doc_progress_safe,
             user_client,
+            storage_client,
             workspace_id,
             document_id,
             status="completed",
             progress=100,
             stage="completed",
-            processed_pages=agg.processed_pages if agg.processed_pages is not None else 0,
-            page_count=agg.page_count,
+            processed_pages=processed_pages_val,
+            page_count=page_count_val,
             failed_regions_count=failed_regions,
             ingestion_duration_ms=duration_ms,
         )
 
         return {
             "document_id": document_id,
-            "blocks_persisted": persist_res.blocks_persisted,
-            "chunks_persisted": persist_res.chunks_persisted,
+            "blocks_persisted": blocks_persisted_count,
+            "chunks_persisted": chunks_persisted_count,
             "embeddings_persisted": emb_count,
             "facts_persisted": facts_count,
             "contradictions_found": contradictions_count,
@@ -317,8 +383,9 @@ async def run_document_pipeline(
     except Exception as exc:
         try:
             await asyncio.to_thread(
-                _update_doc_progress,
+                _update_doc_progress_safe,
                 user_client,
+                storage_client,
                 workspace_id,
                 document_id,
                 status="failed",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import time
 from typing import Callable
 from uuid import UUID
 
@@ -63,16 +64,57 @@ class DocumentRepository:
         *,
         batch_size: int | None = None,
         embedding_batch_size: int | None = None,
+        vector_write_batch_size: int | None = None,
     ) -> None:
         resolved_batch = settings.db_write_batch_size if batch_size is None else batch_size
         resolved_emb = settings.embedding_batch_size if embedding_batch_size is None else embedding_batch_size
+        resolved_vec = settings.vector_write_batch_size if vector_write_batch_size is None else vector_write_batch_size
         if resolved_batch < 1:
             raise ValueError("batch_size must be >= 1.")
         if resolved_emb < 1:
             raise ValueError("embedding_batch_size must be >= 1.")
+        if resolved_vec < 1:
+            raise ValueError("vector_write_batch_size must be >= 1.")
         self._client = client
         self.batch_size = resolved_batch
         self.embedding_batch_size = resolved_emb
+        self.vector_write_batch_size = resolved_vec
+
+    @staticmethod
+    def _select_all_paginated(query_builder_fn, page_size: int = 1000) -> list[dict]:
+        """Fetch all matching rows across PostgREST 1,000-row pagination boundaries."""
+        rows: list[dict] = []
+        offset = 0
+        while True:
+            q = query_builder_fn()
+            if not hasattr(q, "range"):
+                res = q.execute()
+                return getattr(res, "data", None) or []
+            res = q.range(offset, offset + page_size - 1).execute()
+            batch = getattr(res, "data", None) or []
+            rows.extend(batch)
+            if len(batch) < page_size:
+                break
+            offset += page_size
+        return rows
+
+    @staticmethod
+    def _is_timeout_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return "57014" in msg or "statement timeout" in msg or "canceling statement" in msg
+
+    @staticmethod
+    def _is_transient_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return (
+            DocumentRepository._is_timeout_error(exc)
+            or "timeout" in msg
+            or "timed out" in msg
+            or "502" in msg
+            or "503" in msg
+            or "504" in msg
+            or "connection" in msg
+        )
 
     def verify_document_ownership(
         self,
@@ -233,33 +275,33 @@ class DocumentRepository:
         )
 
     def list_blocks(self, workspace_id: str, document_id: str) -> list[dict]:
-        """Fetch persisted blocks for a document in reading order."""
+        """Fetch all persisted blocks for a document in reading order."""
         ws_str = str(UUID(workspace_id))
         doc_str = str(UUID(document_id))
-        res = (
-            self._client.table("extracted_blocks")
-            .select("*")
-            .eq("workspace_id", ws_str)
-            .eq("document_id", doc_str)
-            .order("page")
-            .order("reading_order")
-            .execute()
+        return self._select_all_paginated(
+            lambda: (
+                self._client.table("extracted_blocks")
+                .select("*")
+                .eq("workspace_id", ws_str)
+                .eq("document_id", doc_str)
+                .order("page")
+                .order("reading_order")
+            )
         )
-        return getattr(res, "data", None) or []
 
     def list_chunks(self, workspace_id: str, document_id: str) -> list[dict]:
-        """Fetch persisted chunks for a document in chunk_index order."""
+        """Fetch all persisted chunks for a document in chunk_index order."""
         ws_str = str(UUID(workspace_id))
         doc_str = str(UUID(document_id))
-        res = (
-            self._client.table("document_chunks")
-            .select("*")
-            .eq("workspace_id", ws_str)
-            .eq("document_id", doc_str)
-            .order("chunk_index")
-            .execute()
+        return self._select_all_paginated(
+            lambda: (
+                self._client.table("document_chunks")
+                .select("*")
+                .eq("workspace_id", ws_str)
+                .eq("document_id", doc_str)
+                .order("chunk_index")
+            )
         )
-        return getattr(res, "data", None) or []
 
     def get_chunks_missing_embeddings(
         self,
@@ -274,17 +316,28 @@ class DocumentRepository:
         doc_str = str(UUID(document_id))
         self.verify_document_ownership(ws_str, doc_str, user_id=user_id)
 
-        query = (
-            self._client.table("document_chunks")
-            .select("id, workspace_id, document_id, chunk_index, content")
-            .eq("workspace_id", ws_str)
-            .eq("document_id", doc_str)
-            .is_("embedding", "null")
-            .order("chunk_index")
-        )
         if limit is not None:
-            query = query.limit(limit)
-        return getattr(query.execute(), "data", None) or []
+            query = (
+                self._client.table("document_chunks")
+                .select("id, workspace_id, document_id, chunk_index, content")
+                .eq("workspace_id", ws_str)
+                .eq("document_id", doc_str)
+                .is_("embedding", "null")
+                .order("chunk_index")
+                .limit(limit)
+            )
+            return getattr(query.execute(), "data", None) or []
+
+        return self._select_all_paginated(
+            lambda: (
+                self._client.table("document_chunks")
+                .select("id, workspace_id, document_id, chunk_index, content")
+                .eq("workspace_id", ws_str)
+                .eq("document_id", doc_str)
+                .is_("embedding", "null")
+                .order("chunk_index")
+            )
+        )
 
     @staticmethod
     def _validate_embedding_pairs(
@@ -333,18 +386,15 @@ class DocumentRepository:
 
         validated = self._validate_embedding_pairs(chunk_embeddings)
 
-        # Verify every target chunk belongs to (workspace_id, document_id)
-        existing_rows = (
-            getattr(
+        # Verify every target chunk belongs to (workspace_id, document_id) across all pages
+        existing_rows = self._select_all_paginated(
+            lambda: (
                 self._client.table("document_chunks")
                 .select("id")
                 .eq("workspace_id", ws_str)
                 .eq("document_id", doc_str)
-                .execute(),
-                "data",
-                None,
+                .order("chunk_index")
             )
-            or []
         )
         owned_ids = {str(r["id"]) for r in existing_rows}
         missing = [cid for cid, _ in validated if cid not in owned_ids]
@@ -353,38 +403,58 @@ class DocumentRepository:
                 f"Cross-workspace or missing chunk_ids rejected: {missing[:5]}"
             )
 
+        def _persist_batch_adaptive(
+            sub_batch: list[tuple[str, list[float]]],
+            batch_idx: int,
+            start_offset: int,
+        ) -> tuple[int, list[BatchFailure]]:
+            chunk_ids = [cid for cid, _ in sub_batch]
+            vectors = [vec for _, vec in sub_batch]
+            last_exc: Exception | None = None
+            for retry in range(3):
+                try:
+                    res = self._client.rpc(
+                        "bulk_update_chunk_embeddings",
+                        {
+                            "p_workspace_id": ws_str,
+                            "p_document_id": doc_str,
+                            "p_chunk_ids": chunk_ids,
+                            "p_embeddings": vectors,
+                        },
+                    ).execute()
+                    updated_count = getattr(res, "data", None)
+                    if updated_count != len(sub_batch):
+                        raise RepositoryError(
+                            f"Bulk RPC updated {updated_count} rows; expected {len(sub_batch)}."
+                        )
+                    return len(sub_batch), []
+                except Exception as exc:
+                    last_exc = exc
+                    if self._is_timeout_error(exc) and len(sub_batch) > 4:
+                        mid = len(sub_batch) // 2
+                        p1, f1 = _persist_batch_adaptive(sub_batch[:mid], batch_idx, start_offset)
+                        p2, f2 = _persist_batch_adaptive(sub_batch[mid:], batch_idx, start_offset + mid)
+                        return p1 + p2, f1 + f2
+                    if self._is_transient_error(exc) and retry < 2:
+                        time.sleep(0.5 * (2**retry))
+                        continue
+                    break
+            return 0, [
+                BatchFailure(
+                    batch_index=batch_idx,
+                    start_index=start_offset,
+                    end_index=start_offset + len(sub_batch),
+                    error=str(last_exc) or last_exc.__class__.__name__,
+                )
+            ]
+
         persisted = 0
         failures: list[BatchFailure] = []
         for batch_idx, start in enumerate(range(0, len(validated), effective_batch_size)):
             end = min(len(validated), start + effective_batch_size)
-            batch = validated[start:end]
-            chunk_ids = [cid for cid, _ in batch]
-            vectors = [vec for _, vec in batch]
-            try:
-                res = self._client.rpc(
-                    "bulk_update_chunk_embeddings",
-                    {
-                        "p_workspace_id": ws_str,
-                        "p_document_id": doc_str,
-                        "p_chunk_ids": chunk_ids,
-                        "p_embeddings": vectors,
-                    },
-                ).execute()
-                updated_count = getattr(res, "data", None)
-                if updated_count != len(batch):
-                    raise RepositoryError(
-                        f"Bulk RPC updated {updated_count} rows; expected {len(batch)}."
-                    )
-                persisted += len(batch)
-            except Exception as exc:
-                failures.append(
-                    BatchFailure(
-                        batch_index=batch_idx,
-                        start_index=start,
-                        end_index=end,
-                        error=str(exc) or exc.__class__.__name__,
-                    )
-                )
+            sub_p, sub_f = _persist_batch_adaptive(validated[start:end], batch_idx, start)
+            persisted += sub_p
+            failures.extend(sub_f)
 
         return persisted, failures
 
@@ -396,26 +466,39 @@ class DocumentRepository:
         embedding_engine,
         user_id: str | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
+        window_size: int = 100,
     ) -> tuple[int, list[BatchFailure]]:
-        """Resumably embed all chunks with NULL embedding and persist vectors."""
+        """Resumably embed all chunks with NULL embedding and persist in adaptive batches."""
         pending = self.get_chunks_missing_embeddings(
             workspace_id, document_id, user_id=user_id
         )
         if not pending:
             return 0, []
 
-        texts = [row["content"] for row in pending]
-        vectors = embedding_engine.embed_documents(
-            texts,
-            batch_size=self.embedding_batch_size,
-            progress_callback=progress_callback,
-        )
-        pairs = [(str(row["id"]), vec) for row, vec in zip(pending, vectors)]
-        return self.persist_chunk_embeddings(
-            workspace_id,
-            document_id,
-            pairs,
-            batch_size=min(self.batch_size, 200),
-            user_id=user_id,
-        )
+        total_pending = len(pending)
+        total_persisted = 0
+        all_failures: list[BatchFailure] = []
+        rpc_batch = min(self.vector_write_batch_size, 200)
+
+        for win_start in range(0, total_pending, max(1, window_size)):
+            window = pending[win_start : win_start + max(1, window_size)]
+            texts = [row["content"] for row in window]
+            vectors = embedding_engine.embed_documents(
+                texts,
+                batch_size=self.embedding_batch_size,
+            )
+            pairs = [(str(row["id"]), vec) for row, vec in zip(window, vectors)]
+            p_count, f_list = self.persist_chunk_embeddings(
+                workspace_id,
+                document_id,
+                pairs,
+                batch_size=rpc_batch,
+                user_id=user_id,
+            )
+            total_persisted += p_count
+            all_failures.extend(f_list)
+            if progress_callback is not None:
+                progress_callback(min(win_start + len(window), total_pending), total_pending)
+
+        return total_persisted, all_failures
 

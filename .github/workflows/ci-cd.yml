@@ -1,0 +1,344 @@
+name: Saransh CI/CD (Azure Container Apps)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      deploy_all:
+        description: "Force build and deploy all services (backend, ocr, frontend)"
+        type: boolean
+        default: false
+      run_migrations:
+        description: "Apply pending Supabase SQL migrations"
+        type: boolean
+        default: false
+
+concurrency:
+  group: saransh-prod-deploy
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AZURE_RESOURCE_GROUP: rg-saransh-prod
+  ACR_NAME: acrsaransh
+  ACR_LOGIN_SERVER: acrsaransh.azurecr.io
+  BACKEND_APP_NAME: ca-saransh-backend
+  OCR_APP_NAME: ca-saransh-ocr
+  FRONTEND_APP_NAME: ca-saransh-frontend
+  BACKEND_PUBLIC_URL: https://ca-saransh-backend.purpledesert-db38426d.uaenorth.azurecontainerapps.io
+  FRONTEND_PUBLIC_URL: https://ca-saransh-frontend.purpledesert-db38426d.uaenorth.azurecontainerapps.io
+
+jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      ocr: ${{ steps.filter.outputs.ocr }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      migrations: ${{ steps.filter.outputs.migrations }}
+      destructive_sql: ${{ steps.sql_scan.outputs.destructive }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect affected services across full push range
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.deploy_all }}" = "true" ]; then
+            {
+              echo "backend=true"
+              echo "ocr=true"
+              echo "frontend=true"
+              echo "migrations=${{ inputs.run_migrations }}"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BASE="${{ github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "Base commit unavailable; defaulting to full service build."
+            {
+              echo "backend=true"
+              echo "ocr=true"
+              echo "frontend=true"
+              echo "migrations=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only "$BASE" "${{ github.sha }}" || true)
+          echo "Changed files ($BASE..${{ github.sha }}):"
+          echo "$CHANGED"
+
+          BACKEND=false
+          OCR=false
+          FRONTEND=false
+          MIGRATIONS=false
+
+          # Force all three images to build & deploy when the workflow is first introduced
+          if ! git cat-file -e "${BASE}:.github/workflows/ci-cd.yml" 2>/dev/null; then
+            echo "Initial workflow introduction detected; forcing all three services."
+            BACKEND=true
+            OCR=true
+            FRONTEND=true
+          fi
+
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              .dockerignore)
+                BACKEND=true
+                OCR=true
+                FRONTEND=true
+                ;;
+              backend/database/migrations/*.sql)
+                MIGRATIONS=true
+                ;;
+              backend/schemas/*)
+                BACKEND=true
+                ;;
+              backend/*)
+                BACKEND=true
+                ;;
+              ocr_service/*)
+                OCR=true
+                ;;
+              frontend/*)
+                FRONTEND=true
+                ;;
+            esac
+          done <<< "$CHANGED"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.run_migrations }}" = "true" ]; then
+            MIGRATIONS=true
+          fi
+
+          {
+            echo "backend=$BACKEND"
+            echo "ocr=$OCR"
+            echo "frontend=$FRONTEND"
+            echo "migrations=$MIGRATIONS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Flag potential destructive SQL keywords (informational)
+        id: sql_scan
+        run: |
+          DESTRUCTIVE=false
+          if [ "${{ steps.filter.outputs.migrations }}" = "true" ]; then
+            if grep -inE '\b(DROP\s+(TABLE|VIEW|SCHEMA|DATABASE|COLUMN)|TRUNCATE\b|DELETE\s+FROM\b)\b' backend/database/migrations/*.sql; then
+              DESTRUCTIVE=true
+            fi
+          fi
+          echo "destructive=$DESTRUCTIVE" >> "$GITHUB_OUTPUT"
+
+  test-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend lint and production build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          VITE_API_BASE_URL="${{ env.BACKEND_PUBLIC_URL }}" npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run backend unit regression tests (clean environment, no .env)
+        run: |
+          python -m backend.tests.test_contract
+          python -m backend.tests.test_chunking
+          python -m backend.tests.test_vector_persistence
+          python -m backend.tests.test_unified_pipeline
+          python -c "from backend.tests.test_llm_router import test_unit_success_retry_fallback_and_errors; test_unit_success_retry_fallback_and_errors(); print('LLM ROUTER UNIT TESTS PASSED')"
+          python -c "from backend.tests.test_contradiction import test_unit_normalization_and_false_positive_prevention, test_cross_format_entity_and_metric_canonicalization, test_task_16_1_context_aware_contradiction_regression; test_unit_normalization_and_false_positive_prevention(); test_cross_format_entity_and_metric_canonicalization(); test_task_16_1_context_aware_contradiction_regression(); print('CONTRADICTION UNIT TESTS PASSED')"
+          python -c "from backend.tests.test_relationship_summarization import test_task_16_2_unit_grouping_and_summarization; test_task_16_2_unit_grouping_and_summarization(); print('RELATIONSHIP SUMMARY UNIT TESTS PASSED')"
+
+  supabase-migrations:
+    needs: [detect-changes, test-and-lint]
+    if: |
+      github.ref == 'refs/heads/main' &&
+      needs.detect-changes.outputs.migrations == 'true' &&
+      (github.event_name == 'push' || inputs.run_migrations == true)
+    runs-on: ubuntu-latest
+    environment: production-db
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply tracked, versioned Supabase migrations
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "ERROR: SUPABASE_DB_URL secret is required to apply pending migrations."
+            exit 1
+          fi
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -c "
+            CREATE TABLE IF NOT EXISTS public.schema_migrations (
+              filename TEXT PRIMARY KEY,
+              sha256 TEXT NOT NULL,
+              applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+          "
+          for f in backend/database/migrations/*.sql; do
+            [ -f "$f" ] || continue
+            fname=$(basename "$f")
+            fhash=$(sha256sum "$f" | awk '{print $1}')
+            existing=$(psql "$SUPABASE_DB_URL" -Atc "SELECT sha256 FROM public.schema_migrations WHERE filename = '$fname';")
+            if [ -n "$existing" ]; then
+              if [ "$existing" != "$fhash" ]; then
+                echo "ERROR: Migration $fname was already applied with a different checksum ($existing != $fhash)."
+                exit 1
+              fi
+              echo "Skipping already-applied migration: $fname"
+              continue
+            fi
+            echo "Applying migration: $fname"
+            psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f "$f"
+            psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO public.schema_migrations (filename, sha256) VALUES ('$fname', '$fhash');"
+          done
+
+  build-and-deploy:
+    needs: [detect-changes, test-and-lint, supabase-migrations]
+    if: |
+      always() &&
+      github.ref == 'refs/heads/main' &&
+      needs.test-and-lint.result == 'success' &&
+      (needs.supabase-migrations.result == 'success' || needs.supabase-migrations.result == 'skipped') &&
+      (needs.detect-changes.outputs.backend == 'true' ||
+       needs.detect-changes.outputs.ocr == 'true' ||
+       needs.detect-changes.outputs.frontend == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure OIDC Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Authenticate with Azure Container Registry
+        run: az acr login --name "${{ env.ACR_NAME }}"
+
+      - name: Record previous Container App images for rollback
+        id: prev
+        run: |
+          {
+            echo "ocr_image=$(az containerapp show -n "$OCR_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --query 'properties.template.containers[0].image' -o tsv)"
+            echo "backend_image=$(az containerapp show -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --query 'properties.template.containers[0].image' -o tsv)"
+            echo "frontend_image=$(az containerapp show -n "$FRONTEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --query 'properties.template.containers[0].image' -o tsv)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push all affected images before updating services
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_SHA::7}"
+          if [ "${{ needs.detect-changes.outputs.ocr }}" = "true" ]; then
+            OCR_IMG="${ACR_LOGIN_SERVER}/saransh-ocr:${TAG}"
+            docker build --platform linux/amd64 -f ocr_service/Dockerfile -t "$OCR_IMG" .
+            docker push "$OCR_IMG"
+          fi
+          if [ "${{ needs.detect-changes.outputs.backend }}" = "true" ]; then
+            BE_IMG="${ACR_LOGIN_SERVER}/saransh-backend:${TAG}"
+            docker build --platform linux/amd64 -f backend/Dockerfile -t "$BE_IMG" .
+            docker push "$BE_IMG"
+          fi
+          if [ "${{ needs.detect-changes.outputs.frontend }}" = "true" ]; then
+            FE_IMG="${ACR_LOGIN_SERVER}/saransh-frontend:${TAG}"
+            docker build --platform linux/amd64 \
+              --build-arg "VITE_API_BASE_URL=${BACKEND_PUBLIC_URL}" \
+              -f frontend/Dockerfile -t "$FE_IMG" frontend
+            docker push "$FE_IMG"
+          fi
+
+      - name: Update affected Azure Container Apps and verify ready revisions
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_SHA::7}"
+
+          wait_ready() {
+            local app="$1"
+            local expected_rev
+            expected_rev=$(az containerapp show -n "$app" -g "$AZURE_RESOURCE_GROUP" --query 'properties.latestRevisionName' -o tsv)
+            for _ in $(seq 1 24); do
+              local ready_rev prov
+              ready_rev=$(az containerapp show -n "$app" -g "$AZURE_RESOURCE_GROUP" --query 'properties.latestReadyRevisionName' -o tsv)
+              prov=$(az containerapp revision show -n "$app" -g "$AZURE_RESOURCE_GROUP" --revision "$expected_rev" --query 'properties.provisioningState' -o tsv || true)
+              if [ "$ready_rev" = "$expected_rev" ] && [ "$prov" = "Provisioned" ]; then
+                echo "$app revision $expected_rev is Provisioned and serving traffic."
+                return 0
+              fi
+              sleep 5
+            done
+            echo "ERROR: $app revision $expected_rev did not become ready in time."
+            return 1
+          }
+
+          if [ "${{ needs.detect-changes.outputs.ocr }}" = "true" ]; then
+            az containerapp update -n "$OCR_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${ACR_LOGIN_SERVER}/saransh-ocr:${TAG}"
+            wait_ready "$OCR_APP_NAME"
+          fi
+          if [ "${{ needs.detect-changes.outputs.backend }}" = "true" ]; then
+            az containerapp update -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${ACR_LOGIN_SERVER}/saransh-backend:${TAG}"
+            wait_ready "$BACKEND_APP_NAME"
+          fi
+          if [ "${{ needs.detect-changes.outputs.frontend }}" = "true" ]; then
+            az containerapp update -n "$FRONTEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${ACR_LOGIN_SERVER}/saransh-frontend:${TAG}"
+            wait_ready "$FRONTEND_APP_NAME"
+          fi
+
+      - name: Post-deployment health, auth-gate, SPA, and internal OCR smoke checks
+        run: |
+          set -euo pipefail
+          curl -fsS "${BACKEND_PUBLIC_URL}/health" | grep -q '"healthy"'
+          curl -fsS "${BACKEND_PUBLIC_URL}/" | grep -q "Saransh"
+          AUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" "${BACKEND_PUBLIC_URL}/workspaces")
+          [ "$AUTH_CODE" = "401" ] || [ "$AUTH_CODE" = "403" ]
+
+          curl -fsS "${FRONTEND_PUBLIC_URL}/health" | grep -q '"healthy"'
+          curl -fsS "${FRONTEND_PUBLIC_URL}/dashboard/workspaces/smoke" | grep -q '<div id="root">'
+
+          az containerapp exec -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" \
+            --command "python -c \"import os, urllib.request; u=os.environ.get('OCR_SERVICE_URL','http://ca-saransh-ocr').rstrip('/'); body=urllib.request.urlopen(u+'/health', timeout=15).read().decode(); assert 'healthy' in body, body; print('Internal OCR OK:', body)\""
+
+      - name: Rollback all affected Container Apps on failure
+        if: failure()
+        run: |
+          set +e
+          ROLLBACK_ERR=0
+          if [ "${{ needs.detect-changes.outputs.ocr }}" = "true" ] && [ -n "${{ steps.prev.outputs.ocr_image }}" ]; then
+            az containerapp update -n "$OCR_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${{ steps.prev.outputs.ocr_image }}" || ROLLBACK_ERR=1
+          fi
+          if [ "${{ needs.detect-changes.outputs.backend }}" = "true" ] && [ -n "${{ steps.prev.outputs.backend_image }}" ]; then
+            az containerapp update -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${{ steps.prev.outputs.backend_image }}" || ROLLBACK_ERR=1
+          fi
+          if [ "${{ needs.detect-changes.outputs.frontend }}" = "true" ] && [ -n "${{ steps.prev.outputs.frontend_image }}" ]; then
+            az containerapp update -n "$FRONTEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${{ steps.prev.outputs.frontend_image }}" || ROLLBACK_ERR=1
+          fi
+          exit $ROLLBACK_ERR
