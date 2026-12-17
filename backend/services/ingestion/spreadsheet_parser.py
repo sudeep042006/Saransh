@@ -189,6 +189,38 @@ def extract_xlsx_blocks(
     return validate_unique_block_ids(blocks)
 
 
+def _decode_csv_bytes(raw_bytes: bytes, path: Path) -> str:
+    """Decode CSV bytes supporting UTF-8 (with/without BOM), UTF-16, Windows-1252, and Latin-1."""
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw_bytes.decode("utf-16")
+        except UnicodeDecodeError as exc:
+            raise SpreadsheetParseError(
+                f"Could not decode UTF-16 CSV file '{path}': {exc}"
+            ) from exc
+
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return raw_bytes.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+
+    raise SpreadsheetParseError(f"Could not decode CSV file '{path}' with supported encodings.")
+
+
+def _detect_csv_delimiter(text: str) -> str:
+    """Detect common CSV delimiters (comma, semicolon, tab, pipe), defaulting to comma."""
+    sample_lines = [line for line in text[:8192].splitlines() if line.strip()][:20]
+    sample = "\n".join(sample_lines)
+    if not sample:
+        return ","
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+        return dialect.delimiter or ","
+    except csv.Error:
+        return ","
+
+
 def extract_csv_blocks(
     csv_path: str | Path,
     document_id: UUID,
@@ -213,19 +245,21 @@ def extract_csv_blocks(
     if not raw_bytes:
         return []
 
-    if b"\x00" in raw_bytes:
+    has_utf16_bom = raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff"))
+    if not has_utf16_bom and b"\x00" in raw_bytes:
         raise SpreadsheetParseError(f"Malformed CSV file '{path}': contains NUL bytes.")
 
-    try:
-        text = raw_bytes.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise SpreadsheetParseError(
-            f"Could not decode CSV file '{path}' as UTF-8: {exc}"
-        ) from exc
+    text = _decode_csv_bytes(raw_bytes, path)
+    if has_utf16_bom and "\x00" in text:
+        raise SpreadsheetParseError(f"Malformed CSV file '{path}': contains NUL characters.")
 
+    if csv.field_size_limit() < 10 * 1024 * 1024:
+        csv.field_size_limit(10 * 1024 * 1024)
+
+    delimiter = _detect_csv_delimiter(text)
     numbered_rows: list[tuple[int, int, list[str]]] = []
     stream = io.StringIO(text, newline="")
-    reader = csv.reader(stream, strict=True)
+    reader = csv.reader(stream, delimiter=delimiter, strict=True)
     prev_line_num = 0
 
     try:

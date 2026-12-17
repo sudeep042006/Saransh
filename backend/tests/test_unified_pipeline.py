@@ -138,7 +138,23 @@ def test_csv_multiline_leading_zeros_empty_malformed_and_unsupported():
         except SpreadsheetParseError:
             pass
 
-        # 4. Unsupported extension
+        # 4. Windows-1252 (cp1252) CSV with 0x96 en-dash, semicolon delimiter, and inconsistent row lengths
+        cp1252_csv = Path(tmp) / "survey_cp1252.csv"
+        cp1252_bytes = (
+            "Period;Category;Amount;Note\r\n"
+            "2023\u20132024;Operations;1250.50\r\n"
+            "2024\u20132025;Logistics;840.25;\"Quoted; semi\"\r\n"
+        ).encode("cp1252")
+        cp1252_csv.write_bytes(cp1252_bytes)
+        agg_cp = asyncio.run(process_document(cp1252_csv, uuid4()))
+        assert agg_cp.total_blocks == 1
+        assert agg_cp.blocks[0].extraction_method == "csv"
+        assert agg_cp.blocks[0].row_range == [1, 3]
+        assert "2023\u20132024" in agg_cp.blocks[0].content
+        assert "1250.50" in agg_cp.blocks[0].content
+        assert "Quoted; semi" in agg_cp.blocks[0].content
+
+        # 5. Unsupported extension
         txt_path = Path(tmp) / "notes.txt"
         txt_path.write_text("hello", encoding="utf-8")
         try:
