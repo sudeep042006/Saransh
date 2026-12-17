@@ -92,7 +92,7 @@ jobs:
           while IFS= read -r file; do
             [ -z "$file" ] && continue
             case "$file" in
-              .dockerignore)
+              .dockerignore|.github/workflows/ci-cd.yml)
                 BACKEND=true
                 OCR=true
                 FRONTEND=true
@@ -165,6 +165,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
+
+      - name: Cache FastEmbed BGE-small model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/saransh_fastembed
+          key: fastembed-bge-small-en-v1.5-${{ hashFiles('backend/requirements.txt') }}
+
+      - name: Download and verify FastEmbed BGE-small model
+        run: |
+          python -c "from fastembed import TextEmbedding; from backend.services.retrieval.embeddings import EMBEDDING_MODEL_NAME, resolve_cache_dir; d = resolve_cache_dir(); d.mkdir(parents=True, exist_ok=True); TextEmbedding(model_name=EMBEDDING_MODEL_NAME, cache_dir=str(d), local_files_only=False); print('FastEmbed model ready at', d)"
 
       - name: Run backend unit regression tests (clean environment, no .env)
         run: |
@@ -325,7 +335,7 @@ jobs:
           curl -fsS "${FRONTEND_PUBLIC_URL}/dashboard/workspaces/smoke" | grep -q '<div id="root">'
 
           az containerapp exec -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" \
-            --command "python -c \"import os, urllib.request; u=os.environ.get('OCR_SERVICE_URL','http://ca-saransh-ocr').rstrip('/'); body=urllib.request.urlopen(u+'/health', timeout=15).read().decode(); assert 'healthy' in body, body; print('Internal OCR OK:', body)\""
+            --command "python -c 'import os, time, urllib.request; u=os.environ.get(\"OCR_SERVICE_URL\",\"http://ca-saransh-ocr\").rstrip(\"/\"); exec(\"for i in range(4):\\n try:\\n  b=urllib.request.urlopen(u+\\\"/health\\\",timeout=30).read().decode()\\n  assert \\\"healthy\\\" in b, b\\n  print(\\\"Internal OCR OK:\\\", b)\\n  break\\n except Exception:\\n  if i==3: raise\\n  time.sleep(5)\")'"
 
       - name: Rollback all affected Container Apps on failure
         if: failure()
