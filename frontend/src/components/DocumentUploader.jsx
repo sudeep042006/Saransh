@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { CloudUpload, FileImage, FileSpreadsheet, FileText } from 'lucide-react'
+import { CloudUpload, FileSpreadsheet, FileText } from 'lucide-react'
 import { acceptedFormats, formatOf } from '../services/workspaces'
 import { Notice } from './WorkspaceUI'
 
@@ -30,7 +30,7 @@ export default function DocumentUploader({ onFiles, compact = false }) {
       <CloudUpload className="ws-upload-icon" aria-hidden="true" />
       <strong>{compact ? 'Add documents' : 'Drag and drop your documents here'}</strong>
       <span>Browse files from your device</span>
-      {!compact && <span className="ws-formats"><span><FileText /> PDF</span><span><FileImage /> PNG / JPG</span><span><FileSpreadsheet /> XLSX</span><span><FileSpreadsheet /> CSV</span></span>}
+      {!compact && <span className="ws-formats"><span><FileText /> PDF</span><span><FileSpreadsheet /> XLSX</span><span><FileSpreadsheet /> CSV</span></span>}
     </button>
     {error && <Notice tone="error">{error}</Notice>}
   </div>

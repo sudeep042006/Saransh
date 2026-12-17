@@ -1,5 +1,6 @@
 import { ArrowUpRight, FileText } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { liveStatus } from '../services/liveWorkspaces'
 import { statusLabels, workspaceService } from '../services/workspaces'
 
 export function Notice({ children, tone = 'info' }) {
@@ -7,7 +8,8 @@ export function Notice({ children, tone = 'info' }) {
 }
 
 export function StatusBadge({ workspace }) {
-  const { status } = workspaceService.progress(workspace)
+  const status = workspace.scenario ? workspaceService.progress(workspace).status : liveStatus(workspace.progress)
+  if (!status) return null
   return <span className={'ws-status ' + status}>{statusLabels[status]}</span>
 }
 
@@ -15,7 +17,7 @@ export function CitationLink({ workspaceId, source }) {
   const params = new URLSearchParams({ document: source.documentId, citation: source.id })
   const location = source.page ? 'Page ' + source.page
     : source.rows ? [source.sheet, 'Rows ' + source.rows.join('–')].filter(Boolean).join(' · ') : source.sheet
-  return <Link className="ws-citation" to={'/dashboard/workspaces/' + workspaceId + '/documents?' + params}>
+  return <Link className="ws-citation" state={{ source }} to={'/dashboard/workspaces/' + workspaceId + '/documents?' + params}>
     <FileText size={16} aria-hidden="true" /><span>{source.filename}{location && <small>{location}</small>}</span><ArrowUpRight size={15} aria-hidden="true" />
   </Link>
 }

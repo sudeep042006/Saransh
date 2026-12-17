@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { BookOpen, ChartNoAxesColumn, Clock, Folder, GraduationCap, House, Landmark, Menu, PanelLeftClose, PanelLeftOpen, Plus, Scale, Search, Settings, Star, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { BookOpen, ChartNoAxesColumn, Clock, Folder, GraduationCap, House, Landmark, Menu, PanelLeftClose, PanelLeftOpen, Plus, Scale, Search, Settings, X } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/useAuth'
 import { workspaceContexts, workspaceService } from '../services/workspaces'
 import { readPreferences, writePreferences } from '../services/preferences'
+import { liveWorkspaceApi, workspaceRecord } from '../services/liveWorkspaces'
 import { Brand } from './SiteHeader'
 
 const contextIcons = [Scale, Landmark, ChartNoAxesColumn, BookOpen, GraduationCap]
@@ -11,6 +12,8 @@ const contextIcons = [Scale, Landmark, ChartNoAxesColumn, BookOpen, GraduationCa
 export default function WorkspaceShell() {
   const { user, signOut } = useAuth()
   const owner = user.user_id
+  const api = useMemo(() => liveWorkspaceApi(user.access_token, signOut), [user.access_token, signOut])
+  const [demo, setDemo] = useState(null)
   const navigate = useNavigate()
   const location = useLocation()
   const [workspaces, setWorkspaces] = useState(null)
@@ -27,7 +30,7 @@ export default function WorkspaceShell() {
   const refresh = useCallback(async () => {
     const request = ++generation.current
     try {
-      const items = await workspaceService.list(owner)
+      const items = (await api.list()).map(workspaceRecord)
       if (generation.current === request) {
         setWorkspaces(items)
         setError('')
@@ -35,7 +38,7 @@ export default function WorkspaceShell() {
     } catch (failure) {
       if (generation.current === request) setError(failure.message || 'Workspaces could not be loaded.')
     }
-  }, [owner])
+  }, [api])
 
   useEffect(() => {
     let active = true
@@ -55,19 +58,23 @@ export default function WorkspaceShell() {
   }, [refresh])
 
   const save = useCallback(async (id, transform) => {
-    const item = await workspaceService.update(owner, id, transform)
-    await refresh()
-    return item
-  }, [owner, refresh])
+    setDemo((item) => item?.id === id ? transform(item) : item)
+  }, [])
 
-  const recent = [...(workspaces ?? [])].sort((a, b) => b.openedAt - a.openedAt).slice(0, 5)
+  function openDemo() {
+    const item = demo ?? workspaceService.demo()
+    setDemo(item)
+    navigate('/dashboard/workspaces/' + item.id)
+  }
+
+  const recent = [...(workspaces ?? []), ...(demo ? [demo] : [])].sort((a, b) => b.openedAt - a.openedAt).slice(0, 5)
   function updatePreferences(changes) {
     const next = { ...preferences, ...changes }
     writePreferences(owner, next)
     setPreferences(next)
   }
 
-  const options = { owner, workspaces, refresh, save, preferences, updatePreferences }
+  const options = { owner, workspaces, refresh, save, preferences, updatePreferences, api, demo, openDemo }
 
   function runSearch(event) {
     event.preventDefault()
@@ -88,7 +95,7 @@ export default function WorkspaceShell() {
         <span className="brand-description">AI Document Intelligence</span>
         <form className="workspace-search" role="search" onSubmit={runSearch}>
           <Search size={18} aria-hidden="true" />
-          <input ref={searchInput} value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search workspaces or filenames" placeholder="Search workspaces or filenames" />
+          <input ref={searchInput} value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search workspaces" placeholder="Search workspaces" />
           <kbd>Ctrl K</kbd>
         </form>
         <div className="header-actions">
@@ -105,7 +112,7 @@ export default function WorkspaceShell() {
           <nav aria-label="Workspace navigation">
             <NavLink to="/dashboard" end><House /> Home</NavLink>
             <NavLink to="/dashboard/workspaces"><Folder /> My Workspaces</NavLink>
-            <Link to="/dashboard/workspaces?filter=starred"><Star /> Starred</Link>
+
           </nav>
           <section className="ws-recent"><h2><Clock /> Recent Workspaces</h2>
             <div className="ws-recent-items" tabIndex={0} role="region" aria-label="Recent workspaces list">

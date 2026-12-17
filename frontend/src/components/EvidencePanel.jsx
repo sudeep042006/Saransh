@@ -1,9 +1,10 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Download, FileText } from 'lucide-react'
-import { useOutletContext, useSearchParams } from 'react-router-dom'
+import { useLocation, useOutletContext, useSearchParams } from 'react-router-dom'
+import LivePreview from './LivePreview'
 import DocumentUploader from './DocumentUploader'
 import { Notice } from './WorkspaceUI'
-import { documentRecords, fileSize } from '../services/workspaces'
+import { fileSize } from '../services/workspaces'
 import { previewCsv, previewWorkbook, workbookSheets } from '../services/spreadsheetPreview'
 
 const PDFViewer = lazy(() => import('./PDFViewer'))
@@ -71,20 +72,24 @@ function LocalPreview({ document, citation }) {
 }
 
 export default function EvidencePanel() {
-  const { workspace, results, save } = useOutletContext()
+  const { workspace, results, live } = useOutletContext()
+  const location = useLocation()
   const [params, setParams] = useSearchParams()
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const selected = params.get('document')
   const sources = results ? [...results.findings, ...results.contradictions, ...results.tables].flatMap((item) => item.sources) : []
-  const citation = sources.find((item) => item.id === params.get('citation') && item.documentId === selected)
+  const routedSource = location.state?.source
+  const citation = live ? (routedSource?.documentId === selected ? routedSource : null) : sources.find((item) => item.id === params.get('citation') && item.documentId === selected)
   const document = selected ? workspace.documents.find((item) => item.id === selected) : workspace.documents[0]
 
   async function add(files) {
     setSaving(true)
     setError('')
     try {
-      await save(workspace.id, (current) => ({ ...current, documents: [...current.documents, ...documentRecords(files)], updatedAt: Date.now() }))
+      const result = await live.api.upload(workspace.id, files)
+      live.reload()
+      if (result.failed.length) setError(result.failed.map((item) => item.filename + ': ' + item.error).join(' · '))
     } catch (failure) { setError(failure.message) }
     finally { setSaving(false) }
   }
@@ -99,7 +104,7 @@ export default function EvidencePanel() {
         {!workspace.scenario && (saving ? <Notice>Saving documents…</Notice> : <DocumentUploader compact onFiles={add} />)}
         {error && <Notice tone="error">{error}</Notice>}
       </div>
-      <div className="ws-card ws-reader">{document ? <LocalPreview key={document.id + ':' + (citation?.id ?? '')} document={document} citation={citation} /> : <Notice>{selected ? 'This source is unavailable.' : 'Add a document to open a preview.'}</Notice>}</div>
+      <div className="ws-card ws-reader">{document ? live ? <LivePreview key={document.id + ':' + location.key} api={live.api} workspaceId={workspace.id} document={document} citation={citation} /> : <LocalPreview key={document.id + ':' + (citation?.id ?? '')} document={document} citation={citation} /> : <Notice>{selected ? 'This source is unavailable.' : 'Add a document to open a preview.'}</Notice>}</div>
       <aside className="ws-card ws-stack ws-source-details" tabIndex={0} aria-label="Source details"><h3>Source details</h3>
         {document ? <><strong>{document.name}</strong><p>{fileSize(document.size)} · {document.format.toUpperCase()}</p></> : <p>Select a document to see its details.</p>}
         {citation && <><p>{citation.page ? 'Page ' + citation.page : [citation.sheet, citation.rows && 'Rows ' + citation.rows.join('–')].filter(Boolean).join(' · ')}</p><h3>Cited excerpt</h3><p><mark>{citation.excerpt}</mark></p></>}
