@@ -39,14 +39,14 @@ export default function Spreadsheet({ document, citation }) {
     {citation?.sheet && !csv && sheets && !sheets.includes(citation.sheet) && <Notice tone="warning">The cited sheet is missing from this workbook.</Notice>}
     {error ? <Notice tone="error">{error}</Notice> : !data ? <Notice>Loading spreadsheet…</Notice> : data.rows.length ? <>
       <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="Spreadsheet preview"><table className="ws-table"><tbody>{data.rows.map((row, index) => {
-        const number = start + index
-        const highlighted = citedRows && number >= citedRows[0] && number <= citedRows[1]
-        return <tr key={number} className={highlighted ? 'ws-row-highlight' : undefined}><th scope="row">{number}</th>{row.map((value, column) => <td key={column}>{value == null ? '' : String(value)}</td>)}</tr>
+        const [number, end] = data.rowRanges?.[index] ?? [start + index, start + index]
+        const highlighted = citedRows && end >= citedRows[0] && number <= citedRows[1]
+        return <tr key={number} className={highlighted ? 'ws-row-highlight' : undefined}><th scope="row">{number === end ? number : number + '–' + end}</th>{row.map((value, column) => <td key={column}>{value == null ? '' : String(value)}</td>)}</tr>
       })}</tbody></table></div>
       <div className="ws-actions">
-        <button className="button button-outline" disabled={start === 1} onClick={() => setOffset(Math.max(1, start - 100))}>Previous rows</button>
-        <span className="ws-muted">Rows {start}–{start + data.rows.length - 1}</span>
-        <button className="button button-outline" disabled={!data.limited} onClick={() => setOffset(start + data.rows.length)}>Next rows</button>
+        <button className="button button-outline" disabled={csv ? data.previousStart === null : start === 1} onClick={() => setOffset(csv ? data.previousStart : Math.max(1, start - 100))}>Previous rows</button>
+        <span className="ws-muted">Rows {data.rowRanges?.[0]?.[0] ?? start}–{data.rowRanges?.at(-1)?.[1] ?? start + data.rows.length - 1}</span>
+        <button className="button button-outline" disabled={!data.limited} onClick={() => setOffset(csv ? data.nextStart : start + data.rows.length)}>Next rows</button>
       </div>
     </> : <Notice>No rows are available in this preview.</Notice>}
   </div>
