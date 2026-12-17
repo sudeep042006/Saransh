@@ -191,7 +191,7 @@ jobs:
     if: |
       github.ref == 'refs/heads/main' &&
       needs.detect-changes.outputs.migrations == 'true' &&
-      (github.event_name == 'push' || inputs.run_migrations == true)
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_migrations == true))
     runs-on: ubuntu-latest
     environment: production-db
     steps:
@@ -238,10 +238,7 @@ jobs:
       always() &&
       github.ref == 'refs/heads/main' &&
       needs.test-and-lint.result == 'success' &&
-      (needs.supabase-migrations.result == 'success' || needs.supabase-migrations.result == 'skipped') &&
-      (needs.detect-changes.outputs.backend == 'true' ||
-       needs.detect-changes.outputs.ocr == 'true' ||
-       needs.detect-changes.outputs.frontend == 'true')
+      (needs.supabase-migrations.result == 'success' || needs.supabase-migrations.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -253,102 +250,561 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Authenticate with Azure Container Registry
-        run: az acr login --name "${{ env.ACR_NAME }}"
-
-      - name: Record previous Container App images for rollback
-        id: prev
+      - name: Configure non-interactive Azure CLI Container Apps extension
         run: |
-          {
-            echo "ocr_image=$(az containerapp show -n "$OCR_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --query 'properties.template.containers[0].image' -o tsv)"
-            echo "backend_image=$(az containerapp show -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --query 'properties.template.containers[0].image' -o tsv)"
-            echo "frontend_image=$(az containerapp show -n "$FRONTEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --query 'properties.template.containers[0].image' -o tsv)"
-          } >> "$GITHUB_OUTPUT"
+          az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors
+          az extension show --name containerapp --only-show-errors >/dev/null 2>&1 || \
+            az extension add --name containerapp --only-show-errors
 
-      - name: Build and push all affected images before updating services
+      - name: Authenticate with Azure Container Registry
+        run: az acr login --name "${{ env.ACR_NAME }}" --only-show-errors
+
+      - name: Inspect live Azure revisions and verify source/build inputs
+        id: plan
+        env:
+          FORCE_DEPLOY_ALL: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_all == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          ACR_REFRESH_TOKEN=$(az acr login --name "$ACR_NAME" --expose-token --only-show-errors --query accessToken -o tsv)
+          echo "::add-mask::${ACR_REFRESH_TOKEN}"
+          export ACR_REFRESH_TOKEN
+
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import subprocess
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          rg = os.environ["AZURE_RESOURCE_GROUP"]
+          acr_server = os.environ["ACR_LOGIN_SERVER"]
+          acr_token = os.environ["ACR_REFRESH_TOKEN"]
+          backend_public_url = os.environ["BACKEND_PUBLIC_URL"]
+          sha7 = os.environ["GITHUB_SHA"][:7]
+          force_all = os.environ.get("FORCE_DEPLOY_ALL", "false").lower() == "true"
+
+          services = {
+              "ocr": {
+                  "app": os.environ["OCR_APP_NAME"],
+                  "repo": "saransh-ocr",
+                  "git_paths": [".dockerignore", "ocr_service"],
+                  "extra": ["platform=linux/amd64"],
+                  "expected_labels": {"org.saransh.service": "ocr"},
+              },
+              "backend": {
+                  "app": os.environ["BACKEND_APP_NAME"],
+                  "repo": "saransh-backend",
+                  "git_paths": [".dockerignore", "backend"],
+                  "extra": ["platform=linux/amd64"],
+                  "expected_labels": {"org.saransh.service": "backend"},
+              },
+              "frontend": {
+                  "app": os.environ["FRONTEND_APP_NAME"],
+                  "repo": "saransh-frontend",
+                  "git_paths": ["frontend"],
+                  "extra": ["platform=linux/amd64", f"VITE_API_BASE_URL={backend_public_url}"],
+                  "expected_labels": {
+                      "org.saransh.service": "frontend",
+                      "org.saransh.api_base_url": backend_public_url,
+                  },
+              },
+          }
+
+          def run_json(cmd):
+              out = subprocess.check_output(cmd, text=True)
+              return json.loads(out) if out.strip() else {}
+
+          def compute_input_hash(git_paths, extra_lines):
+              ls_out = subprocess.check_output(["git", "ls-files", "-s", "--", *git_paths], text=True)
+              lines = sorted(line for line in ls_out.splitlines() if line.strip())
+              payload = "\n".join([*extra_lines, *lines]).encode("utf-8")
+              return hashlib.sha256(payload).hexdigest()
+
+          def get_acr_bearer(repo):
+              form = urllib.parse.urlencode({
+                  "grant_type": "refresh_token",
+                  "service": acr_server,
+                  "scope": f"repository:{repo}:pull",
+                  "refresh_token": acr_token,
+              }).encode("utf-8")
+              req = urllib.request.Request(
+                  f"https://{acr_server}/oauth2/token",
+                  data=form,
+                  headers={"Content-Type": "application/x-www-form-urlencoded"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))["access_token"]
+
+          def acr_get_json(url, bearer, accept):
+              req = urllib.request.Request(
+                  url,
+                  headers={"Authorization": f"Bearer {bearer}", "Accept": accept},
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def verify_acr_image(image_ref, expected_repo, expected_hash, expected_labels):
+              if not image_ref or not image_ref.startswith(f"{acr_server}/"):
+                  return False, f"outside registry ({image_ref})"
+              remainder = image_ref[len(acr_server) + 1:]
+              if "@sha256:" in remainder:
+                  repo, ref = remainder.split("@", 1)
+              elif ":" in remainder:
+                  repo, ref = remainder.rsplit(":", 1)
+              else:
+                  return False, f"missing tag/digest ({image_ref})"
+              if repo != expected_repo:
+                  return False, f"repo mismatch ({repo} != {expected_repo})"
+              try:
+                  bearer = get_acr_bearer(repo)
+                  accept_manifest = ", ".join([
+                      "application/vnd.oci.image.manifest.v1+json",
+                      "application/vnd.docker.distribution.manifest.v2+json",
+                      "application/vnd.oci.image.index.v1+json",
+                      "application/vnd.docker.distribution.manifest.list.v2+json",
+                  ])
+                  manifest = acr_get_json(
+                      f"https://{acr_server}/v2/{repo}/manifests/{ref}",
+                      bearer,
+                      accept_manifest,
+                  )
+                  if "manifests" in manifest:
+                      amd64 = [
+                          m for m in manifest["manifests"]
+                          if (m.get("platform") or {}).get("os") == "linux"
+                          and (m.get("platform") or {}).get("architecture") == "amd64"
+                      ]
+                      if not amd64:
+                          return False, "no linux/amd64 manifest in OCI index"
+                      manifest = acr_get_json(
+                          f"https://{acr_server}/v2/{repo}/manifests/{amd64[0]['digest']}",
+                          bearer,
+                          accept_manifest,
+                      )
+                  cfg_digest = (manifest.get("config") or {}).get("digest")
+                  if not cfg_digest:
+                      return False, "missing config digest"
+                  cfg = acr_get_json(
+                      f"https://{acr_server}/v2/{repo}/blobs/{cfg_digest}",
+                      bearer,
+                      "application/vnd.oci.image.config.v1+json, application/vnd.docker.container.image.v1+json",
+                  )
+                  if cfg.get("os") != "linux" or cfg.get("architecture") != "amd64":
+                      return False, f"platform mismatch ({cfg.get('os')}/{cfg.get('architecture')})"
+                  labels = ((cfg.get("config") or {}).get("Labels") or {})
+                  if labels.get("org.saransh.input_hash") != expected_hash:
+                      return False, f"input_hash mismatch (got {labels.get('org.saransh.input_hash')})"
+                  for k, v in expected_labels.items():
+                      if labels.get(k) != v:
+                          return False, f"label {k} mismatch (got {labels.get(k)})"
+                  return True, "verified"
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 404:
+                      return False, "not found in ACR"
+                  return False, f"ACR HTTP {exc.code}"
+              except Exception as exc:
+                  return False, f"ACR inspect error: {exc}"
+
+          def is_live_revision_ready(app_name, expected_rev, expected_image):
+              if not expected_rev:
+                  return False, "missing latestRevisionName"
+              rev = run_json([
+                  "az", "containerapp", "revision", "show",
+                  "-n", app_name, "-g", rg, "--revision", expected_rev,
+                  "--only-show-errors", "-o", "json",
+              ])
+              props = rev.get("properties") or {}
+              tmpl = props.get("template") or {}
+              containers = tmpl.get("containers") or [{}]
+              actual_image = containers[0].get("image")
+              min_replicas = (tmpl.get("scale") or {}).get("minReplicas")
+              min_replicas = 0 if min_replicas is None else int(min_replicas)
+              active = props.get("active") is True
+              prov = props.get("provisioningState")
+              health = props.get("healthState")
+              running = props.get("runningState")
+              replicas = props.get("replicas")
+              if actual_image != expected_image:
+                  return False, f"revision image mismatch ({actual_image} != {expected_image})"
+              if not active or prov != "Provisioned":
+                  return False, f"active={active} provisioningState={prov}"
+              if running in ("Running", "RunningAtMaxScale") and health == "Healthy":
+                  if min_replicas >= 1 and replicas is not None and int(replicas) < 1:
+                      return False, f"minReplicas={min_replicas} but replicas={replicas}"
+                  return True, f"Healthy/Provisioned/{running} (replicas={replicas})"
+              if min_replicas == 0 and running in ("ScaledToZero", "ScaleToZero", "Scale to 0") and health in ("Healthy", "None", None, ""):
+                  return True, f"ScaledToZero/Provisioned (health={health}, minReplicas=0)"
+              return False, f"health={health} running={running} replicas={replicas} minReplicas={min_replicas}"
+
+          outputs = {}
+          any_deploy = False
+
+          for svc, cfg in services.items():
+              input_hash = compute_input_hash(cfg["git_paths"], cfg["extra"])
+              hash16 = input_hash[:16]
+              app_data = run_json([
+                  "az", "containerapp", "show",
+                  "-n", cfg["app"], "-g", rg,
+                  "--only-show-errors", "-o", "json",
+              ])
+              app_props = app_data.get("properties") or {}
+              live_image = ((app_props.get("template") or {}).get("containers") or [{}])[0].get("image", "")
+              live_rev = app_props.get("latestRevisionName", "")
+
+              live_img_ok, live_img_reason = verify_acr_image(
+                  live_image, cfg["repo"], input_hash, cfg["expected_labels"]
+              )
+              live_rev_ok, live_rev_reason = is_live_revision_ready(cfg["app"], live_rev, live_image)
+
+              needs_deploy = force_all or (not live_img_ok) or (not live_rev_ok)
+              needs_build = False
+              target_image = live_image
+
+              if needs_deploy:
+                  any_deploy = True
+                  target_image = f"{acr_server}/{cfg['repo']}:{sha7}"
+                  if not force_all:
+                      reused = None
+                      for cand_tag in (f"in-{hash16}", sha7):
+                          cand_ref = f"{acr_server}/{cfg['repo']}:{cand_tag}"
+                          ok, reason = verify_acr_image(
+                              cand_ref, cfg["repo"], input_hash, cfg["expected_labels"]
+                          )
+                          print(f"[{svc}] candidate {cand_ref}: {reason}")
+                          if ok:
+                              reused = cand_ref
+                              break
+                      if reused:
+                          target_image = reused
+                          needs_build = False
+                      else:
+                          needs_build = True
+                  else:
+                      needs_build = True
+
+              print(
+                  f"[{svc}] live_image={live_image} live_rev={live_rev} "
+                  f"live_img_ok={live_img_ok}({live_img_reason}) "
+                  f"live_rev_ok={live_rev_ok}({live_rev_reason}) "
+                  f"deploy={needs_deploy} build={needs_build} target={target_image}"
+              )
+
+              outputs[f"{svc}_prev_image"] = live_image
+              outputs[f"{svc}_prev_rev"] = live_rev
+              outputs[f"{svc}_input_hash"] = input_hash
+              outputs[f"{svc}_hash16"] = hash16
+              outputs[f"{svc}_deploy"] = "true" if needs_deploy else "false"
+              outputs[f"{svc}_build"] = "true" if needs_build else "false"
+              outputs[f"{svc}_target_image"] = target_image
+
+          outputs["any_deploy"] = "true" if any_deploy else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              for k, v in outputs.items():
+                  fh.write(f"{k}={v}\n")
+          PY
+
+      - name: Build and push required images before updating services
+        if: steps.plan.outputs.any_deploy == 'true'
         run: |
           set -euo pipefail
           TAG="${GITHUB_SHA::7}"
-          if [ "${{ needs.detect-changes.outputs.ocr }}" = "true" ]; then
-            OCR_IMG="${ACR_LOGIN_SERVER}/saransh-ocr:${TAG}"
-            docker build --platform linux/amd64 -f ocr_service/Dockerfile -t "$OCR_IMG" .
-            docker push "$OCR_IMG"
+
+          if [ "${{ steps.plan.outputs.ocr_build }}" = "true" ]; then
+            OCR_SHA_IMG="${ACR_LOGIN_SERVER}/saransh-ocr:${TAG}"
+            OCR_IN_IMG="${ACR_LOGIN_SERVER}/saransh-ocr:in-${{ steps.plan.outputs.ocr_hash16 }}"
+            docker build --platform linux/amd64 \
+              --label "org.saransh.service=ocr" \
+              --label "org.saransh.input_hash=${{ steps.plan.outputs.ocr_input_hash }}" \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              -f ocr_service/Dockerfile -t "$OCR_SHA_IMG" -t "$OCR_IN_IMG" .
+            docker push "$OCR_SHA_IMG"
+            docker push "$OCR_IN_IMG"
           fi
-          if [ "${{ needs.detect-changes.outputs.backend }}" = "true" ]; then
-            BE_IMG="${ACR_LOGIN_SERVER}/saransh-backend:${TAG}"
-            docker build --platform linux/amd64 -f backend/Dockerfile -t "$BE_IMG" .
-            docker push "$BE_IMG"
+
+          if [ "${{ steps.plan.outputs.backend_build }}" = "true" ]; then
+            BE_SHA_IMG="${ACR_LOGIN_SERVER}/saransh-backend:${TAG}"
+            BE_IN_IMG="${ACR_LOGIN_SERVER}/saransh-backend:in-${{ steps.plan.outputs.backend_hash16 }}"
+            docker build --platform linux/amd64 \
+              --label "org.saransh.service=backend" \
+              --label "org.saransh.input_hash=${{ steps.plan.outputs.backend_input_hash }}" \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              -f backend/Dockerfile -t "$BE_SHA_IMG" -t "$BE_IN_IMG" .
+            docker push "$BE_SHA_IMG"
+            docker push "$BE_IN_IMG"
           fi
-          if [ "${{ needs.detect-changes.outputs.frontend }}" = "true" ]; then
-            FE_IMG="${ACR_LOGIN_SERVER}/saransh-frontend:${TAG}"
+
+          if [ "${{ steps.plan.outputs.frontend_build }}" = "true" ]; then
+            FE_SHA_IMG="${ACR_LOGIN_SERVER}/saransh-frontend:${TAG}"
+            FE_IN_IMG="${ACR_LOGIN_SERVER}/saransh-frontend:in-${{ steps.plan.outputs.frontend_hash16 }}"
             docker build --platform linux/amd64 \
               --build-arg "VITE_API_BASE_URL=${BACKEND_PUBLIC_URL}" \
-              -f frontend/Dockerfile -t "$FE_IMG" frontend
-            docker push "$FE_IMG"
+              --label "org.saransh.service=frontend" \
+              --label "org.saransh.input_hash=${{ steps.plan.outputs.frontend_input_hash }}" \
+              --label "org.saransh.api_base_url=${BACKEND_PUBLIC_URL}" \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              -f frontend/Dockerfile -t "$FE_SHA_IMG" -t "$FE_IN_IMG" frontend
+            docker push "$FE_SHA_IMG"
+            docker push "$FE_IN_IMG"
           fi
 
-      - name: Update affected Azure Container Apps and verify ready revisions
+      - name: Update affected Azure Container Apps and verify revisions directly
+        id: deploy
+        if: steps.plan.outputs.any_deploy == 'true'
         run: |
           set -euo pipefail
-          TAG="${GITHUB_SHA::7}"
+          TOUCHED_FILE="${RUNNER_TEMP}/updated_services"
+          : > "$TOUCHED_FILE"
 
-          wait_ready() {
-            local app="$1"
+          deploy_and_verify() {
+            local svc="$1"
+            local app="$2"
+            local target_img="$3"
+
+            echo "$svc" >> "$TOUCHED_FILE"
+
+            local rev_suffix="d-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${svc}"
+            local update_json
+            update_json=$(az containerapp update \
+              -n "$app" \
+              -g "$AZURE_RESOURCE_GROUP" \
+              --image "$target_img" \
+              --revision-suffix "$rev_suffix" \
+              --only-show-errors \
+              -o json)
+
             local expected_rev
-            expected_rev=$(az containerapp show -n "$app" -g "$AZURE_RESOURCE_GROUP" --query 'properties.latestRevisionName' -o tsv)
-            for _ in $(seq 1 24); do
-              local ready_rev prov
-              ready_rev=$(az containerapp show -n "$app" -g "$AZURE_RESOURCE_GROUP" --query 'properties.latestReadyRevisionName' -o tsv)
-              prov=$(az containerapp revision show -n "$app" -g "$AZURE_RESOURCE_GROUP" --revision "$expected_rev" --query 'properties.provisioningState' -o tsv || true)
-              if [ "$ready_rev" = "$expected_rev" ] && [ "$prov" = "Provisioned" ]; then
-                echo "$app revision $expected_rev is Provisioned and serving traffic."
+            expected_rev=$(az containerapp revision list -n "$app" -g "$AZURE_RESOURCE_GROUP" --only-show-errors -o json | python3 -c "
+          import json, sys
+          target_img, suffix = sys.argv[1], sys.argv[2]
+          revs = [
+              r for r in json.load(sys.stdin)
+              if r.get('name', '').endswith('--' + suffix)
+              and ((((r.get('properties') or {}).get('template') or {}).get('containers') or [{}])[0].get('image')) == target_img
+          ]
+          revs.sort(key=lambda r: (r.get('properties') or {}).get('createdTime') or '', reverse=True)
+          print(revs[0]['name'] if revs else '')
+          " "$target_img" "$rev_suffix")
+            if [ -z "$expected_rev" ]; then
+              expected_rev=$(printf '%s' "$update_json" | python3 -c "import json,sys; d=json.load(sys.stdin); print((d.get('properties') or {}).get('latestRevisionName') or '')")
+            fi
+            if [ -z "$expected_rev" ]; then
+              expected_rev=$(az containerapp show -n "$app" -g "$AZURE_RESOURCE_GROUP" --query 'properties.latestRevisionName' --only-show-errors -o tsv || true)
+            fi
+            if [ -z "$expected_rev" ]; then
+              echo "ERROR: Could not resolve revision name for $app after updating to $target_img."
+              return 1
+            fi
+
+            echo "Waiting for $app revision $expected_rev (image=$target_img) via direct revision inspection..."
+            local attempt
+            for attempt in $(seq 1 36); do
+              local rev_json
+              rev_json=$(az containerapp revision show -n "$app" -g "$AZURE_RESOURCE_GROUP" --revision "$expected_rev" --only-show-errors -o json || echo "{}")
+              local status_rc=0
+              python3 - "$rev_json" "$target_img" "$app" "$expected_rev" "$attempt" <<'PY' || status_rc=$?
+          import json
+          import sys
+
+          data = json.loads(sys.argv[1] or "{}")
+          target_img, app_name, rev_name, attempt = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+          props = data.get("properties") or {}
+          tmpl = props.get("template") or {}
+          containers = tmpl.get("containers") or [{}]
+          actual_img = containers[0].get("image") or ""
+          min_replicas = (tmpl.get("scale") or {}).get("minReplicas")
+          min_replicas = 0 if min_replicas is None else int(min_replicas)
+          active = props.get("active") is True
+          prov = props.get("provisioningState")
+          health = props.get("healthState")
+          running = props.get("runningState")
+          replicas = props.get("replicas")
+          traffic = props.get("trafficWeight")
+
+          print(
+              f"[{app_name}] attempt={attempt} rev={rev_name} active={active} "
+              f"prov={prov} health={health} running={running} replicas={replicas} "
+              f"minReplicas={min_replicas} traffic={traffic} image={actual_img}"
+          )
+
+          if prov == "Failed" or running == "Failed":
+              sys.exit(2)
+
+          if actual_img != target_img or not active or prov != "Provisioned":
+              sys.exit(1)
+
+          if running in ("Running", "RunningAtMaxScale") and health == "Healthy":
+              if min_replicas >= 1 and replicas is not None and int(replicas) < 1:
+                  sys.exit(1)
+              sys.exit(0)
+
+          if min_replicas == 0 and running in ("ScaledToZero", "ScaleToZero", "Scale to 0") and health in ("Healthy", "None", None, ""):
+              if replicas is None or int(replicas) == 0:
+                  sys.exit(0)
+
+          sys.exit(1)
+          PY
+              if [ "$status_rc" -eq 0 ]; then
+                echo "$app revision $expected_rev verified ready."
+                echo "${svc}_rev=${expected_rev}" >> "$GITHUB_OUTPUT"
+                return 0
+              fi
+              if [ "$status_rc" -eq 2 ]; then
+                echo "ERROR: $app revision $expected_rev entered terminal failure state."
+                break
+              fi
+              sleep 5
+            done
+
+            echo "ERROR: $app revision $expected_rev did not become ready. Diagnostics:"
+            az containerapp revision show -n "$app" -g "$AZURE_RESOURCE_GROUP" --revision "$expected_rev" --only-show-errors -o json || true
+            az containerapp logs show -n "$app" -g "$AZURE_RESOURCE_GROUP" --type system --tail 30 --only-show-errors || true
+            az containerapp logs show -n "$app" -g "$AZURE_RESOURCE_GROUP" --type console --tail 30 --only-show-errors || true
+            return 1
+          }
+
+          if [ "${{ steps.plan.outputs.ocr_deploy }}" = "true" ]; then
+            deploy_and_verify "ocr" "$OCR_APP_NAME" "${{ steps.plan.outputs.ocr_target_image }}"
+          else
+            echo "ocr_rev=${{ steps.plan.outputs.ocr_prev_rev }}" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "${{ steps.plan.outputs.backend_deploy }}" = "true" ]; then
+            deploy_and_verify "backend" "$BACKEND_APP_NAME" "${{ steps.plan.outputs.backend_target_image }}"
+          else
+            echo "backend_rev=${{ steps.plan.outputs.backend_prev_rev }}" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "${{ steps.plan.outputs.frontend_deploy }}" = "true" ]; then
+            deploy_and_verify "frontend" "$FRONTEND_APP_NAME" "${{ steps.plan.outputs.frontend_target_image }}"
+          else
+            echo "frontend_rev=${{ steps.plan.outputs.frontend_prev_rev }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Post-deployment health, auth-gate, SPA, and internal OCR smoke checks
+        if: steps.plan.outputs.any_deploy == 'true'
+        run: |
+          set -euo pipefail
+
+          wait_http_contains() {
+            local url="$1"
+            local needle="$2"
+            local attempts="$3"
+            local i
+            for i in $(seq 1 "$attempts"); do
+              if body=$(curl -fsS --max-time 30 "$url" 2>/dev/null) && printf '%s' "$body" | grep -q "$needle"; then
+                echo "HTTP OK ($url) on attempt $i"
                 return 0
               fi
               sleep 5
             done
-            echo "ERROR: $app revision $expected_rev did not become ready in time."
+            echo "ERROR: $url did not return '$needle' within $attempts attempts."
             return 1
           }
 
-          if [ "${{ needs.detect-changes.outputs.ocr }}" = "true" ]; then
-            az containerapp update -n "$OCR_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${ACR_LOGIN_SERVER}/saransh-ocr:${TAG}"
-            wait_ready "$OCR_APP_NAME"
-          fi
-          if [ "${{ needs.detect-changes.outputs.backend }}" = "true" ]; then
-            az containerapp update -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${ACR_LOGIN_SERVER}/saransh-backend:${TAG}"
-            wait_ready "$BACKEND_APP_NAME"
-          fi
-          if [ "${{ needs.detect-changes.outputs.frontend }}" = "true" ]; then
-            az containerapp update -n "$FRONTEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${ACR_LOGIN_SERVER}/saransh-frontend:${TAG}"
-            wait_ready "$FRONTEND_APP_NAME"
-          fi
-
-      - name: Post-deployment health, auth-gate, SPA, and internal OCR smoke checks
-        run: |
-          set -euo pipefail
-          curl -fsS "${BACKEND_PUBLIC_URL}/health" | grep -q '"healthy"'
-          curl -fsS "${BACKEND_PUBLIC_URL}/" | grep -q "Saransh"
-          AUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" "${BACKEND_PUBLIC_URL}/workspaces")
+          wait_http_contains "${BACKEND_PUBLIC_URL}/health" '"healthy"' 6
+          wait_http_contains "${BACKEND_PUBLIC_URL}/" "Saransh" 3
+          AUTH_CODE=$(curl -s --max-time 20 -o /dev/null -w "%{http_code}" "${BACKEND_PUBLIC_URL}/workspaces")
           [ "$AUTH_CODE" = "401" ] || [ "$AUTH_CODE" = "403" ]
 
-          curl -fsS "${FRONTEND_PUBLIC_URL}/health" | grep -q '"healthy"'
-          curl -fsS "${FRONTEND_PUBLIC_URL}/dashboard/workspaces/smoke" | grep -q '<div id="root">'
+          # Frontend scales to zero; retries wake cold containers cleanly
+          wait_http_contains "${FRONTEND_PUBLIC_URL}/health" '"healthy"' 12
+          wait_http_contains "${FRONTEND_PUBLIC_URL}/dashboard/workspaces/smoke" '<div id="root">' 6
 
-          az containerapp exec -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" \
-            --command "python -c 'import os, time, urllib.request; u=os.environ.get(\"OCR_SERVICE_URL\",\"http://ca-saransh-ocr\").rstrip(\"/\"); exec(\"for i in range(4):\\n try:\\n  b=urllib.request.urlopen(u+\\\"/health\\\",timeout=30).read().decode()\\n  assert \\\"healthy\\\" in b, b\\n  print(\\\"Internal OCR OK:\\\", b)\\n  break\\n except Exception:\\n  if i==3: raise\\n  time.sleep(5)\")'"
+          # Internal OCR connectivity check via PTY-allocated non-interactive exec + output sentinel
+          BACKEND_REV="${{ steps.deploy.outputs.backend_rev }}"
+          PY_B64=$(python3 - <<'PY' | base64 -w0
+          import os, sys, time, urllib.request
+          url = os.environ.get("OCR_SERVICE_URL", "http://ca-saransh-ocr").rstrip("/") + "/health"
+          last_err = None
+          for attempt in range(1, 9):
+              try:
+                  with urllib.request.urlopen(url, timeout=30) as resp:
+                      body = resp.read().decode("utf-8", errors="replace")
+                      if resp.status == 200 and "healthy" in body:
+                          print(f"INTERNAL_OCR_HEALTH_OK attempt={attempt} body={body}")
+                          sys.exit(0)
+                      last_err = f"status={resp.status} body={body}"
+              except Exception as exc:
+                  last_err = repr(exc)
+              time.sleep(10)
+          print(f"INTERNAL_OCR_HEALTH_FAIL url={url} err={last_err}", file=sys.stderr)
+          sys.exit(1)
+          PY
+          )
+
+          TMP_EXEC_SH=$(mktemp)
+          cat > "$TMP_EXEC_SH" <<EOF
+          exec az containerapp exec -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --revision "$BACKEND_REV" --only-show-errors --command "python -c exec(__import__('base64').b64decode('${PY_B64}'))"
+          EOF
+          chmod +x "$TMP_EXEC_SH"
+          EXEC_LOG=$(mktemp)
+          set +e
+          timeout 180 script -qec "$TMP_EXEC_SH" /dev/null </dev/null | tr -d '\r' | tee "$EXEC_LOG"
+          EXEC_RC=${PIPESTATUS[0]}
+          set -e
+          rm -f "$TMP_EXEC_SH"
+
+          if [ "$EXEC_RC" -ne 0 ] || ! grep -q "INTERNAL_OCR_HEALTH_OK" "$EXEC_LOG" || grep -q "INTERNAL_OCR_HEALTH_FAIL" "$EXEC_LOG"; then
+            echo "ERROR: Internal OCR smoke check via backend failed (rc=$EXEC_RC)."
+            rm -f "$EXEC_LOG"
+            az containerapp logs show -n "$OCR_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --type system --tail 30 --only-show-errors || true
+            az containerapp logs show -n "$OCR_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --type console --tail 30 --only-show-errors || true
+            exit 1
+          fi
+          rm -f "$EXEC_LOG"
+
+          # Final post-wake direct revision inspection across all services
+          for pair in \
+            "${OCR_APP_NAME}|${{ steps.deploy.outputs.ocr_rev }}|${{ steps.plan.outputs.ocr_target_image }}" \
+            "${BACKEND_APP_NAME}|${{ steps.deploy.outputs.backend_rev }}|${{ steps.plan.outputs.backend_target_image }}" \
+            "${FRONTEND_APP_NAME}|${{ steps.deploy.outputs.frontend_rev }}|${{ steps.plan.outputs.frontend_target_image }}"; do
+            IFS='|' read -r app rev expected_img <<< "$pair"
+            rev_json=$(az containerapp revision show -n "$app" -g "$AZURE_RESOURCE_GROUP" --revision "$rev" --only-show-errors -o json)
+            python3 - "$rev_json" "$app" "$rev" "$expected_img" <<'PY'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          app, rev, expected_img = sys.argv[2], sys.argv[3], sys.argv[4]
+          props = data.get("properties") or {}
+          actual_img = (((props.get("template") or {}).get("containers") or [{}])[0].get("image")) or ""
+          active = props.get("active") is True
+          prov = props.get("provisioningState")
+          health = props.get("healthState")
+          running = props.get("runningState")
+          if actual_img != expected_img or not active or prov != "Provisioned" or health == "Unhealthy" or running in ("Failed", "Degraded", "Stopped"):
+              print(f"ERROR: Post-smoke revision check failed for {app}/{rev}: image={actual_img} expected={expected_img} active={active} prov={prov} health={health} running={running}")
+              sys.exit(1)
+          print(f"Post-smoke revision verified: {app}/{rev} image={actual_img} active={active} prov={prov} health={health} running={running}")
+          PY
+          done
+
+      - name: Skip notice when all live services already match verified HEAD inputs
+        if: steps.plan.outputs.any_deploy == 'false'
+        run: echo "All live Azure Container Apps already match verified HEAD source/build inputs and healthy revisions. Nothing to deploy."
 
       - name: Rollback all affected Container Apps on failure
         if: failure()
         run: |
           set +e
+          TOUCHED_FILE="${RUNNER_TEMP}/updated_services"
+          if [ ! -s "$TOUCHED_FILE" ]; then
+            echo "No Container Apps were updated prior to failure; nothing to roll back."
+            exit 0
+          fi
+
           ROLLBACK_ERR=0
-          if [ "${{ needs.detect-changes.outputs.ocr }}" = "true" ] && [ -n "${{ steps.prev.outputs.ocr_image }}" ]; then
-            az containerapp update -n "$OCR_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${{ steps.prev.outputs.ocr_image }}" || ROLLBACK_ERR=1
+          RB_SUFFIX="rb-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          if grep -qx "ocr" "$TOUCHED_FILE" && [ -n "${{ steps.plan.outputs.ocr_prev_image }}" ]; then
+            az containerapp update -n "$OCR_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${{ steps.plan.outputs.ocr_prev_image }}" --revision-suffix "${RB_SUFFIX}-ocr" --only-show-errors || ROLLBACK_ERR=1
           fi
-          if [ "${{ needs.detect-changes.outputs.backend }}" = "true" ] && [ -n "${{ steps.prev.outputs.backend_image }}" ]; then
-            az containerapp update -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${{ steps.prev.outputs.backend_image }}" || ROLLBACK_ERR=1
+          if grep -qx "backend" "$TOUCHED_FILE" && [ -n "${{ steps.plan.outputs.backend_prev_image }}" ]; then
+            az containerapp update -n "$BACKEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${{ steps.plan.outputs.backend_prev_image }}" --revision-suffix "${RB_SUFFIX}-backend" --only-show-errors || ROLLBACK_ERR=1
           fi
-          if [ "${{ needs.detect-changes.outputs.frontend }}" = "true" ] && [ -n "${{ steps.prev.outputs.frontend_image }}" ]; then
-            az containerapp update -n "$FRONTEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${{ steps.prev.outputs.frontend_image }}" || ROLLBACK_ERR=1
+          if grep -qx "frontend" "$TOUCHED_FILE" && [ -n "${{ steps.plan.outputs.frontend_prev_image }}" ]; then
+            az containerapp update -n "$FRONTEND_APP_NAME" -g "$AZURE_RESOURCE_GROUP" --image "${{ steps.plan.outputs.frontend_prev_image }}" --revision-suffix "${RB_SUFFIX}-frontend" --only-show-errors || ROLLBACK_ERR=1
           fi
           exit $ROLLBACK_ERR
