@@ -13,3 +13,4 @@ __pycache__/
 # Local PDF validation samples
 tests/samples/
 *.safetensors
+backend/.cache/

@@ -401,7 +401,7 @@ def _compute_pairwise_similarities(
             for t in texts:
                 words = t.split()
                 safe_texts.append(" ".join(words[:250]) if len(words) > 250 else t)
-            vectors = eng.embed_texts(safe_texts)
+            vectors = eng.embed_documents(safe_texts)
         except Exception:
             vectors = None
 

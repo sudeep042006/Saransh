@@ -21,7 +21,7 @@ from backend.database.supabase_client import (
     get_user_client,
     upload_to_storage,
 )
-from backend.services.processing.orchestrator import run_document_pipeline
+from backend.services.processing.orchestrator import run_workspace_batch
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/documents", tags=["documents"])
 
@@ -391,14 +391,13 @@ async def initiate_processing(
             detail=f"Processing already in progress for document(s): {active}",
         )
 
-    for doc in docs:
-        background_tasks.add_task(
-            run_document_pipeline,
-            workspace_id=str(workspace_id),
-            document_id=str(doc["id"]),
-            user_id=current_user.user_id,
-            access_token=current_user.access_token,
-        )
+    background_tasks.add_task(
+        run_workspace_batch,
+        workspace_id=str(workspace_id),
+        document_ids=[str(d["id"]) for d in docs],
+        user_id=current_user.user_id,
+        access_token=current_user.access_token,
+    )
 
     return ProcessInitiationResponse(
         workspace_id=workspace_id,

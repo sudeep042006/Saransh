@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link, NavLink, Outlet, useLocation, useOutletContext, useParams } from 'react-router-dom'
+import { Trash2 } from 'lucide-react'
+import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { Notice, StatusBadge } from '../components/WorkspaceUI'
 import { workspaceService } from '../services/workspaces'
 import { liveDocument, workspaceRecord } from '../services/liveWorkspaces'
@@ -13,10 +14,10 @@ export default function Workspace() {
     return shell.demo ? <WorkspaceFrame workspace={shell.demo} save={shell.save} />
       : <Notice><Link className="ws-crumb" to="/dashboard/workspaces">Open the demo from My Workspaces.</Link></Notice>
   }
-  return <LiveWorkspace key={id} id={id} api={shell.api} />
+  return <LiveWorkspace key={id} id={id} api={shell.api} refreshWorkspaces={shell.refresh} />
 }
 
-function LiveWorkspace({ id, api }) {
+function LiveWorkspace({ id, api, refreshWorkspaces }) {
   const [data, setData] = useState(null)
   const [progress, setProgress] = useState(null)
   const [error, setError] = useState('')
@@ -65,18 +66,51 @@ function LiveWorkspace({ id, api }) {
 
   const states = new Map(progress?.documents.map((item) => [item.document_id, item.processing_status]))
   const workspace = { ...data, documents: data.documents.map((doc) => ({ ...doc, status: states.get(doc.id) ?? doc.status })), progress }
-  return <WorkspaceFrame workspace={workspace} live={{ api, reload, refreshProgress, progressError, summary, setSummary }} />
+  return <WorkspaceFrame workspace={workspace} live={{ api, reload, refreshProgress, progressError, summary, setSummary, refreshWorkspaces }} />
 }
 
 function WorkspaceFrame({ workspace, live, save }) {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
   const scrollRef = useRef(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   useLayoutEffect(() => { scrollRef.current?.scrollTo(0, 0) }, [pathname])
   const results = workspace.scenario ? workspaceService.results(workspace) : null
   const base = '/dashboard/workspaces/' + workspace.id
+
+  async function handleDeleteWorkspace() {
+    if (!live?.api || deleting) return
+    if (!window.confirm(`Permanently delete workspace "${workspace.name}" and all its documents?`)) return
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await live.api.remove(workspace.id)
+      await live.refreshWorkspaces?.()
+      navigate('/dashboard/workspaces')
+    } catch (failure) {
+      setDeleteError(failure.message || 'Could not delete workspace.')
+      setDeleting(false)
+    }
+  }
+
   return <article className="ws-detail">
     <header className="ws-detail-header">
-      <Link className="ws-crumb" to="/dashboard/workspaces">My Workspaces</Link>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+        <Link className="ws-crumb" to="/dashboard/workspaces">My Workspaces</Link>
+        {!workspace.scenario && live?.api && (
+          <button
+            type="button"
+            className="button button-outline"
+            disabled={deleting}
+            onClick={handleDeleteWorkspace}
+            style={{ color: '#b3261e', borderColor: '#f2b8b5' }}
+          >
+            <Trash2 size={16} aria-hidden="true" /> {deleting ? 'Deleting…' : 'Delete Workspace'}
+          </button>
+        )}
+      </div>
+      {deleteError && <Notice tone="error">{deleteError}</Notice>}
       <h1 title={workspace.name}>{workspace.name}</h1>
       <div className="ws-meta"><span>{workspace.context}</span><span>{workspace.documents.length} {workspace.documents.length === 1 ? 'document' : 'documents'}</span><StatusBadge workspace={workspace} /></div>
       {workspace.scenario && <Notice>Demo workspace · Fictional documents, progress snapshots, and example results.</Notice>}

@@ -267,3 +267,26 @@ html:has(.workspace-app), body:has(.workspace-app) { overflow: hidden; }
   .ws-tabs { margin-top: 4px; }
   .ws-tabs a { padding-block: 5px; }
 }
+
+@keyframes ws-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ws-spinner {
+  display: inline-block;
+  flex-shrink: 0;
+  animation: ws-spin 0.9s linear infinite;
+}
+
+.ws-generating-box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 12px;
+  background: #f0f4f9;
+  border: 1px solid #e1e5ea;
+  color: #1f1f1f;
+}

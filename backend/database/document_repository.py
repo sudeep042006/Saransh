@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 from supabase import Client
 
+from backend.config import settings
 from backend.schemas.document import StructuredBlock, validate_unique_block_ids
 from backend.services.retrieval.chunking import DocumentChunk
 
@@ -60,16 +61,18 @@ class DocumentRepository:
         self,
         client: Client,
         *,
-        batch_size: int = 200,
-        embedding_batch_size: int = DEFAULT_EMBEDDING_BATCH_SIZE,
+        batch_size: int | None = None,
+        embedding_batch_size: int | None = None,
     ) -> None:
-        if batch_size < 1:
+        resolved_batch = settings.db_write_batch_size if batch_size is None else batch_size
+        resolved_emb = settings.embedding_batch_size if embedding_batch_size is None else embedding_batch_size
+        if resolved_batch < 1:
             raise ValueError("batch_size must be >= 1.")
-        if embedding_batch_size < 1:
+        if resolved_emb < 1:
             raise ValueError("embedding_batch_size must be >= 1.")
         self._client = client
-        self.batch_size = batch_size
-        self.embedding_batch_size = embedding_batch_size
+        self.batch_size = resolved_batch
+        self.embedding_batch_size = resolved_emb
 
     def verify_document_ownership(
         self,
@@ -404,10 +407,15 @@ class DocumentRepository:
         texts = [row["content"] for row in pending]
         vectors = embedding_engine.embed_documents(
             texts,
+            batch_size=self.embedding_batch_size,
             progress_callback=progress_callback,
         )
         pairs = [(str(row["id"]), vec) for row, vec in zip(pending, vectors)]
         return self.persist_chunk_embeddings(
-            workspace_id, document_id, pairs, user_id=user_id
+            workspace_id,
+            document_id,
+            pairs,
+            batch_size=min(self.batch_size, 200),
+            user_id=user_id,
         )
 

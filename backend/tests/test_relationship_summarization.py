@@ -88,7 +88,11 @@ class _DeterministicMockRouter:
                 model="mock",
                 latency_ms=1.0,
             )
-        json_sids = re.findall(r'"(S\d+)"', prompt)
+        # Handle both Map->Reduce and single-pass Reduce prompts
+        direct_matches = re.findall(r"\[(S\d+)\]\s+\([^)]+\):?\s+([^\n\"]+)", prompt)
+        for sid, txt in direct_matches:
+            self._sid_text.setdefault(sid, txt)
+        json_sids = re.findall(r'"(S\d+)"', prompt) or [m[0] for m in direct_matches]
         first_sid = json_sids[0] if json_sids else None
         is_amend = "contract_amendment" in prompt
         overview = (

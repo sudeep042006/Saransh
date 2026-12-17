@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Star, Trash2 } from 'lucide-react'
+import { Loader2, Star, Trash2 } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { readChatHistory, writeChatHistory } from '../services/chatHistory'
 import { Link, useOutletContext } from 'react-router-dom'
@@ -111,22 +111,50 @@ function RelationshipSummary({ summary, workspace }) {
 
 function LiveSummary({ workspace, live }) {
   const [busy, setBusy] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
   const [error, setError] = useState('')
   const { summary } = live
   const ready = Boolean(workspace.progress?.completed) && !workspace.progress?.processing
+
+  useEffect(() => {
+    if (!busy) return
+    const started = Date.now()
+    setElapsed(0)
+    const id = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 500)
+    return () => clearInterval(id)
+  }, [busy])
+
   async function generate() {
     setError('')
     setBusy(true)
-    try { live.setSummary(await live.api.summary(workspace.id)) }
-    catch (failure) { setError(failure.message) }
-    finally { setBusy(false) }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 90000)
+    try { live.setSummary(await live.api.summary(workspace.id, controller.signal)) }
+    catch (failure) {
+      setError(failure.name === 'AbortError' ? 'Summary generation timed out. Please try again.' : failure.message)
+    }
+    finally { clearTimeout(timer); setBusy(false) }
   }
 
   return <div className="ws-split">
     <section className="ws-card ws-stack">
-      <div className="ws-page-heading"><h2>Analysis summary</h2><button className="button button-primary" disabled={!ready || busy} onClick={generate}>{busy ? 'Generating…' : summary ? 'Regenerate Summary' : 'Generate Summary'}</button></div>
+      <div className="ws-page-heading">
+        <h2>Analysis summary</h2>
+        <button className="button button-primary" disabled={!ready || busy} onClick={generate}>
+          {busy ? <><Loader2 size={16} className="ws-spinner" aria-hidden="true" /> Generating…</> : summary ? 'Regenerate Summary' : 'Generate Summary'}
+        </button>
+      </div>
       {error && <Notice tone="error">{error}</Notice>}
-      {!summary && <Notice>{ready ? 'Generate a comprehensive summary from the evidence ledger.' : 'Finish processing a document to generate a summary.'}</Notice>}
+      {busy && (
+        <div className="ws-generating-box" role="status" aria-live="polite">
+          <Loader2 size={22} className="ws-spinner" style={{ color: '#0B57D0' }} aria-hidden="true" />
+          <div>
+            <strong>Generating evidence-grounded summary…</strong>
+            <div className="ws-muted">Grouping related documents, synthesizing facts, and verifying citations ({elapsed}s elapsed)</div>
+          </div>
+        </div>
+      )}
+      {!busy && !summary && <Notice>{ready ? 'Generate a comprehensive summary from the evidence ledger.' : 'Finish processing a document to generate a summary.'}</Notice>}
       {summary && <RelationshipSummary summary={summary} workspace={workspace} />}
     </section>
     <section className="ws-card ws-stack"><h2>Workspace actions</h2><ul className="ws-action-list">{[['documents','Review source documents'],['insights','Explore evidence ledger'],['contradictions','Review contradictions'],['chat','Ask or search your documents'],['processing','View processing details']].map(([path,label]) => <li key={path}><Link to={path}>{label} →</Link></li>)}</ul></section>

@@ -25,6 +25,7 @@ export function liveWorkspaceApi(token, onUnauthorized) {
     list: (signal) => send('/workspaces', { signal }),
     workspace: (id, signal) => send(path(id), { signal }),
     create: (name, description) => send('/workspaces', { method: 'POST', body: { name, description } }),
+    remove: (id) => send(path(id), { method: 'DELETE' }),
     documents: (id, signal) => send(path(id, '/documents'), { signal }),
     upload(id, files) {
       const body = new FormData()
