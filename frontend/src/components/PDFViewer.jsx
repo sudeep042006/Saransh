@@ -15,12 +15,16 @@ export default function PDFViewer({ file, citation, onPreviewError }) {
   const reader = useRef(null)
 
   useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width))
-    observer.observe(reader.current)
+    const el = reader.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry?.contentRect?.width) setWidth(entry.contentRect.width)
+    })
+    observer.observe(el)
     return () => observer.disconnect()
   }, [])
 
-  const highlight = page === citation?.page && viewport?.page === page && citation.bbox
+  const highlight = page === citation?.page && viewport?.page === page && Array.isArray(citation?.bbox) && citation.bbox.length === 4 && viewport?.width > 0 && viewport?.height > 0 && citation.bbox
   const pageWidth = Math.floor(Math.max(160, Math.min(width - 24, 820)) * zoom)
   const bounds = highlight && {
     left: (100 * highlight[0] / viewport.width) + '%',

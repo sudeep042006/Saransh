@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Loader2, Star, Trash2 } from 'lucide-react'
+import ErrorBoundary from './ErrorBoundary'
 import { useAuth } from '../context/useAuth'
 import { readChatHistory, writeChatHistory } from '../services/chatHistory'
 import { Link, useOutletContext } from 'react-router-dom'
@@ -31,10 +32,10 @@ function SummaryClaims({ summary, citations, workspaceId }) {
     ['Important facts', summary.important_facts],
     ['Contradictions', summary.contradictions],
   ]
-  return sections.map(([title, claims]) => claims.length > 0 && <section key={title}>
+  return sections.map(([title, claims]) => (claims ?? []).length > 0 && <section key={title}>
     <h4 className="font-bold">{title}</h4>
-    <ul className="ws-findings">{claims.map((claim, index) => {
-      const sources = claim.citation_ids.map((id) => citations.get(id)).filter(Boolean)
+    <ul className="ws-findings">{(claims ?? []).map((claim, index) => {
+      const sources = (claim.citation_ids ?? []).map((id) => citations.get(id)).filter(Boolean)
       return <li key={index}><p>{claim.claim}</p>
         <SummarySources workspaceId={workspaceId} citations={sources} />
       </li>
@@ -51,16 +52,16 @@ function SummarySources({ workspaceId, citations }) {
 }
 
 function SummaryLimitations({ limitations }) {
-  if (!limitations.length) return null
+  if (!(limitations ?? []).length) return null
   return <section><h4 className="font-bold">Limitations</h4>
-    <ul>{limitations.map((text, index) => <li key={index}>{text}</li>)}</ul>
+    <ul>{(limitations ?? []).map((text, index) => <li key={index}>{text}</li>)}</ul>
   </section>
 }
 
 function DocumentSummaryGroup({ group, workspace, citations }) {
-  const documentIds = new Set(group.document_ids)
+  const documentIds = new Set(group.document_ids ?? [])
   const groupCitations = new Map([...citations].filter(([, citation]) => documentIds.has(citation.document_id)))
-  const files = group.filenames.length ? group.filenames
+  const files = (group.filenames ?? []).length ? group.filenames
     : workspace.documents.filter((document) => documentIds.has(document.id)).map((document) => document.name)
 
   return <section className="ws-card ws-stack" aria-label={group.group_label}>
@@ -85,9 +86,9 @@ function DocumentSummaryGroup({ group, workspace, citations }) {
 }
 
 function RelationshipSummary({ summary, workspace }) {
-  const citations = new Map(summary.citations.map((citation) => [citation.citation_id, citation]))
+  const citations = new Map((summary.citations ?? []).map((citation) => [citation.citation_id, citation]))
   const grouped = summary.relationship_mode === 'independent_groups' || summary.relationship_mode === 'combined'
-  const complete = summary.complete_coverage && summary.failed_batches === 0
+  const complete = Boolean(summary.complete_coverage) && (summary.failed_batches ?? 0) === 0
 
   return <>
     <Notice tone={complete && !summary.insufficient_evidence ? 'info' : 'warning'}>
@@ -101,7 +102,7 @@ function RelationshipSummary({ summary, workspace }) {
       {summary.relationship_mode === 'independent_groups' && <section className="ws-stack">
         <h3>Workspace overview</h3><p>{summary.executive_overview}</p>
       </section>}
-      {summary.document_groups.length
+      {(summary.document_groups ?? []).length
         ? summary.document_groups.map((group) => <DocumentSummaryGroup key={group.group_id} group={group} workspace={workspace} citations={citations} />)
         : <Notice tone="warning">No document group details were returned.</Notice>}
     </>}
@@ -119,13 +120,13 @@ function LiveSummary({ workspace, live }) {
   useEffect(() => {
     if (!busy) return
     const started = Date.now()
-    setElapsed(0)
     const id = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 500)
     return () => clearInterval(id)
   }, [busy])
 
   async function generate() {
     setError('')
+    setElapsed(0)
     setBusy(true)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 90000)
@@ -155,7 +156,7 @@ function LiveSummary({ workspace, live }) {
         </div>
       )}
       {!busy && !summary && <Notice>{ready ? 'Generate a comprehensive summary from the evidence ledger.' : 'Finish processing a document to generate a summary.'}</Notice>}
-      {summary && <RelationshipSummary summary={summary} workspace={workspace} />}
+      {summary && <ErrorBoundary title="Summary display failed"><RelationshipSummary summary={summary} workspace={workspace} /></ErrorBoundary>}
     </section>
     <section className="ws-card ws-stack"><h2>Workspace actions</h2><ul className="ws-action-list">{[['documents','Review source documents'],['insights','Explore evidence ledger'],['contradictions','Review contradictions'],['chat','Ask or search your documents'],['processing','View processing details']].map(([path,label]) => <li key={path}><Link to={path}>{label} →</Link></li>)}</ul></section>
   </div>

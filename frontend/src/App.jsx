@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from './context/AuthContext'
 import { useAuth } from './context/useAuth'
 import Dashboard from './pages/Dashboard'
+import ErrorBoundary from './components/ErrorBoundary'
 import Landing from './pages/Landing'
 import Login from './pages/Login'
 import Register from './pages/Register'
@@ -51,7 +52,7 @@ export default function App() {
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<SessionRoute><Login /></SessionRoute>} />
           <Route path="/register" element={<SessionRoute><Register /></SessionRoute>} />
-          <Route path="/dashboard" element={<SessionRoute protectedRoute><WorkspaceShell /></SessionRoute>}>
+          <Route path="/dashboard" element={<SessionRoute protectedRoute><ErrorBoundary title="Workspace error"><WorkspaceShell /></ErrorBoundary></SessionRoute>}>
             <Route index element={<Dashboard />} />
             <Route path="settings" element={<Settings />} />
             <Route path="new" element={<CreateWorkspace />} />

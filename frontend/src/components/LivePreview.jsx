@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
+import ErrorBoundary from './ErrorBoundary'
 import Spreadsheet from './Spreadsheet'
 import { Notice } from './WorkspaceUI'
 
@@ -72,7 +73,9 @@ export default function LivePreview({ api, workspaceId, document, citation }) {
   if (!preview) return <Notice>Loading signed preview…</Notice>
   return <div className={'ws-stack ws-preview' + (document.format === 'pdf' ? ' ws-preview-pdf' : '')}>
     <a className="ws-download" href={preview.url} download={document.name} rel="noreferrer" onClick={download}><Download size={17} /> Download original</a>
-    {document.format === 'pdf' ? <Suspense fallback={<Notice>Loading PDF viewer…</Notice>}><PDFViewer file={preview.url} citation={citation} onPreviewError={recover} /></Suspense>
-      : <Spreadsheet document={{ ...document, file: preview.file }} citation={citation} />}
+    <ErrorBoundary title="Preview failed" onReset={retry}>
+      {document.format === 'pdf' ? <Suspense fallback={<Notice>Loading PDF viewer…</Notice>}><PDFViewer file={preview.url} citation={citation} onPreviewError={recover} /></Suspense>
+        : <Spreadsheet document={{ ...document, file: preview.file }} citation={citation} />}
+    </ErrorBoundary>
   </div>
 }

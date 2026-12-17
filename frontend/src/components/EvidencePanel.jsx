@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Download, FileText } from 'lucide-react'
 import { useLocation, useOutletContext, useSearchParams } from 'react-router-dom'
+import ErrorBoundary from './ErrorBoundary'
 import LivePreview from './LivePreview'
 import DocumentUploader from './DocumentUploader'
 import { Notice } from './WorkspaceUI'
@@ -56,14 +57,14 @@ export default function EvidencePanel() {
     <div className="ws-doc-grid">
       <div className="ws-card ws-stack ws-document-sidebar"><h3>Documents ({workspace.documents.length})</h3>
         <div className="ws-document-list" tabIndex={0} role="region" aria-label="Workspace documents">{workspace.documents.map((item) => <button className="ws-file-link" aria-pressed={item.id === document?.id} key={item.id} onClick={() => setParams({ document: item.id })}>
-          <FileText aria-hidden="true" /><span>{item.name}<small>{item.format.toUpperCase()} · {fileSize(item.size)}</small></span>
+          <FileText aria-hidden="true" /><span>{item.name}<small>{(item.format || 'file').toUpperCase()} · {fileSize(item.size)}</small></span>
         </button>)}</div>
         {!workspace.scenario && (saving ? <Notice>Saving documents…</Notice> : <DocumentUploader compact onFiles={add} />)}
         {error && <Notice tone="error">{error}</Notice>}
       </div>
-      <div className="ws-card ws-reader">{document ? live ? <LivePreview key={document.id + ':' + location.key} api={live.api} workspaceId={workspace.id} document={document} citation={citation} /> : <LocalPreview key={document.id + ':' + (citation?.id ?? '')} document={document} citation={citation} /> : <Notice>{selected ? 'This source is unavailable.' : 'Add a document to open a preview.'}</Notice>}</div>
+      <div className="ws-card ws-reader"><ErrorBoundary title="Document preview failed">{document ? live ? <LivePreview key={document.id + ':' + location.key} api={live.api} workspaceId={workspace.id} document={document} citation={citation} /> : <LocalPreview key={document.id + ':' + (citation?.id ?? '')} document={document} citation={citation} /> : <Notice>{selected ? 'This source is unavailable.' : 'Add a document to open a preview.'}</Notice>}</ErrorBoundary></div>
       <aside className="ws-card ws-stack ws-source-details" tabIndex={0} aria-label="Source details"><h3>Source details</h3>
-        {document ? <><strong>{document.name}</strong><p>{fileSize(document.size)} · {document.format.toUpperCase()}</p></> : <p>Select a document to see its details.</p>}
+        {document ? <><strong>{document.name}</strong><p>{fileSize(document.size)} · {(document.format || 'file').toUpperCase()}</p></> : <p>Select a document to see its details.</p>}
         {citation && <><p>{citation.page ? 'Page ' + citation.page : [citation.sheet, citation.rows && 'Rows ' + citation.rows.join('–')].filter(Boolean).join(' · ')}</p><h3>Cited excerpt</h3><p><mark>{citation.excerpt}</mark></p></>}
         {params.has('citation') && !citation && <Notice tone="warning">The requested evidence location is unavailable.</Notice>}
       </aside>

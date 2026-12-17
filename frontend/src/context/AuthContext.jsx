@@ -13,6 +13,14 @@ export function AuthProvider({ children }) {
 
   function signOut() {
     sessionStorage.removeItem(sessionKey)
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+        const k = sessionStorage.key(i)
+        if (k && k.startsWith('saransh_summary:')) sessionStorage.removeItem(k)
+      }
+    } catch {
+      /* Ignore storage access errors. */
+    }
     setToken(null)
     setUser(null)
     setError('')

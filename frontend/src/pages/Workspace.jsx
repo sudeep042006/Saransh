@@ -14,17 +14,34 @@ export default function Workspace() {
     return shell.demo ? <WorkspaceFrame workspace={shell.demo} save={shell.save} />
       : <Notice><Link className="ws-crumb" to="/dashboard/workspaces">Open the demo from My Workspaces.</Link></Notice>
   }
-  return <LiveWorkspace key={id} id={id} api={shell.api} refreshWorkspaces={shell.refresh} />
+  return <LiveWorkspace key={id} id={id} api={shell.api} owner={shell.owner} refreshWorkspaces={shell.refresh} />
 }
 
-function LiveWorkspace({ id, api, refreshWorkspaces }) {
+function readCachedSummary(storageKey) {
+  try {
+    const raw = sessionStorage.getItem(storageKey)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || !parsed.summary || typeof parsed.summary !== 'object' || typeof parsed.fingerprint !== 'string') {
+      sessionStorage.removeItem(storageKey)
+      return null
+    }
+    return parsed
+  } catch {
+    try { sessionStorage.removeItem(storageKey) } catch { /* Ignore. */ }
+    return null
+  }
+}
+
+function LiveWorkspace({ id, api, owner, refreshWorkspaces }) {
+  const summaryKey = 'saransh_summary:' + (owner || 'anon') + ':' + id
   const [data, setData] = useState(null)
   const [progress, setProgress] = useState(null)
   const [error, setError] = useState('')
   const [progressError, setProgressError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [progressAttempt, setProgressAttempt] = useState(0)
-  const [summary, setSummary] = useState(null)
+  const [summaryEntry, setSummaryEntry] = useState(() => readCachedSummary(summaryKey))
 
   useEffect(() => {
     const controller = new AbortController()
@@ -59,14 +76,40 @@ function LiveWorkspace({ id, api, refreshWorkspaces }) {
     return () => { controller.abort(); clearTimeout(timer) }
   }, [api, id, progressAttempt])
 
+  const states = new Map(progress?.documents.map((item) => [item.document_id, item.processing_status]))
+  const documents = (data?.documents ?? []).map((doc) => ({ ...doc, status: states.get(doc.id) ?? doc.status }))
+  const docFingerprint = documents.map((doc) => doc.id + ':' + (doc.status ?? '')).sort().join('|')
+  const staleSummary = Boolean(data && summaryEntry && (progress?.processing || summaryEntry.fingerprint !== docFingerprint))
+
+  useEffect(() => {
+    if (staleSummary) {
+      try { sessionStorage.removeItem(summaryKey) } catch { /* Ignore. */ }
+    }
+  }, [staleSummary, summaryKey])
+
+  function setSummary(value) {
+    if (!value) {
+      setSummaryEntry(null)
+      try { sessionStorage.removeItem(summaryKey) } catch { /* Ignore. */ }
+      return
+    }
+    const entry = { fingerprint: docFingerprint, summary: value }
+    setSummaryEntry(entry)
+    try {
+      sessionStorage.setItem(summaryKey, JSON.stringify(entry))
+    } catch {
+      /* Ignore storage quota errors. */
+    }
+  }
+
   const refreshProgress = () => setProgressAttempt((value) => value + 1)
   const reload = () => { setAttempt((value) => value + 1); refreshProgress() }
   if (error) return <Notice tone="error">{error} <button className="button button-outline" onClick={reload}>Retry</button></Notice>
   if (!data) return <Notice>Loading workspace…</Notice>
 
-  const states = new Map(progress?.documents.map((item) => [item.document_id, item.processing_status]))
-  const workspace = { ...data, documents: data.documents.map((doc) => ({ ...doc, status: states.get(doc.id) ?? doc.status })), progress }
-  return <WorkspaceFrame workspace={workspace} live={{ api, reload, refreshProgress, progressError, summary, setSummary, refreshWorkspaces }} />
+  const workspace = { ...data, documents, progress }
+  const activeSummary = staleSummary ? null : (summaryEntry?.summary ?? null)
+  return <WorkspaceFrame workspace={workspace} live={{ api, reload, refreshProgress, progressError, summary: activeSummary, setSummary, summaryKey, refreshWorkspaces }} />
 }
 
 function WorkspaceFrame({ workspace, live, save }) {
@@ -86,6 +129,7 @@ function WorkspaceFrame({ workspace, live, save }) {
     setDeleteError('')
     try {
       await live.api.remove(workspace.id)
+      try { if (live.summaryKey) sessionStorage.removeItem(live.summaryKey) } catch { /* Ignore. */ }
       await live.refreshWorkspaces?.()
       navigate('/dashboard/workspaces')
     } catch (failure) {
