@@ -13,12 +13,12 @@ export function StatusBadge({ workspace }) {
   return <span className={'ws-status ' + status}>{statusLabels[status]}</span>
 }
 
-export function CitationLink({ workspaceId, source }) {
+export function CitationLink({ workspaceId, source, label }) {
   const params = new URLSearchParams({ document: source.documentId, citation: source.id })
   const location = source.page ? 'Page ' + source.page
     : source.rows ? [source.sheet, 'Rows ' + source.rows.join('–')].filter(Boolean).join(' · ') : source.sheet
   return <Link className="ws-citation" state={{ source }} to={'/dashboard/workspaces/' + workspaceId + '/documents?' + params}>
-    <FileText size={16} aria-hidden="true" /><span>{source.filename}{location && <small>{location}</small>}</span><ArrowUpRight size={15} aria-hidden="true" />
+    <FileText size={16} aria-hidden="true" /><span>{label && label + ' '}{source.filename}{location && <small>{location}</small>}</span><ArrowUpRight size={15} aria-hidden="true" />
   </Link>
 }
 

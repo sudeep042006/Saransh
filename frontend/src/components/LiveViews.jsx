@@ -22,6 +22,90 @@ function Sources({ workspaceId, sources }) {
   return <div className="ws-citations">{sources.map((source) => <CitationLink key={source.id} workspaceId={workspaceId} source={source} />)}</div>
 }
 
+function SummaryClaims({ summary, citations, workspaceId }) {
+  const sections = [
+    ['Key findings', summary.key_findings],
+    ['Important facts', summary.important_facts],
+    ['Contradictions', summary.contradictions],
+  ]
+  return sections.map(([title, claims]) => claims.length > 0 && <section key={title}>
+    <h4 className="font-bold">{title}</h4>
+    <ul className="ws-findings">{claims.map((claim, index) => {
+      const sources = claim.citation_ids.map((id) => citations.get(id)).filter(Boolean)
+      return <li key={index}><p>{claim.claim}</p>
+        <SummarySources workspaceId={workspaceId} citations={sources} />
+      </li>
+    })}</ul>
+  </section>)
+}
+
+function SummarySources({ workspaceId, citations }) {
+  if (!citations.length) return null
+  return <div className="ws-citations">{citations.map((citation) => (
+    <CitationLink key={citation.citation_id} workspaceId={workspaceId}
+      source={sourceRecord(citation)} label={'[' + citation.citation_id + ']'} />
+  ))}</div>
+}
+
+function SummaryLimitations({ limitations }) {
+  if (!limitations.length) return null
+  return <section><h4 className="font-bold">Limitations</h4>
+    <ul>{limitations.map((text, index) => <li key={index}>{text}</li>)}</ul>
+  </section>
+}
+
+function DocumentSummaryGroup({ group, workspace, citations }) {
+  const documentIds = new Set(group.document_ids)
+  const groupCitations = new Map([...citations].filter(([, citation]) => documentIds.has(citation.document_id)))
+  const files = group.filenames.length ? group.filenames
+    : workspace.documents.filter((document) => documentIds.has(document.id)).map((document) => document.name)
+
+  return <section className="ws-card ws-stack" aria-label={group.group_label}>
+    <div className="ws-page-heading"><h3>{group.group_label}</h3>
+      {group.domain && <span className="ws-status">{statusText(group.domain)}</span>}
+    </div>
+    <div><h4 className="font-bold">Associated documents</h4>
+      {files.length ? <ul>{files.map((name, index) => <li key={index}>{name}</li>)}</ul> : <p>Document names were not returned.</p>}
+    </div>
+    <div><h4 className="font-bold">Document relationship</h4><p>{group.relationship_reason}</p></div>
+    <Notice tone={group.complete_coverage && !group.insufficient_evidence ? 'info' : 'warning'}>
+      {group.complete_coverage ? 'Complete group coverage reported' : 'Partial group coverage'}
+      {group.insufficient_evidence && ' · Insufficient evidence'}
+    </Notice>
+    <div><h4 className="font-bold">Executive overview</h4><p>{group.executive_overview}</p></div>
+    <SummaryClaims summary={group} citations={groupCitations} workspaceId={workspace.id} />
+    {groupCitations.size > 0 && <section className="ws-stack"><h4 className="font-bold">Source citations</h4>
+      <SummarySources workspaceId={workspace.id} citations={[...groupCitations.values()]} />
+    </section>}
+    <SummaryLimitations limitations={group.limitations} />
+  </section>
+}
+
+function RelationshipSummary({ summary, workspace }) {
+  const citations = new Map(summary.citations.map((citation) => [citation.citation_id, citation]))
+  const grouped = summary.relationship_mode === 'independent_groups' || summary.relationship_mode === 'combined'
+  const complete = summary.complete_coverage && summary.failed_batches === 0
+
+  return <>
+    <Notice tone={complete && !summary.insufficient_evidence ? 'info' : 'warning'}>
+      {complete ? 'Complete coverage reported' : 'Partial coverage'} · {summary.total_facts_used} evidence facts · {summary.failed_batches} failed batches
+      {summary.insufficient_evidence && ' · Insufficient evidence'}
+    </Notice>
+    {!grouped ? <>
+      <h3>Executive overview</h3><p>{summary.executive_overview}</p>
+      <SummaryClaims summary={summary} citations={citations} workspaceId={workspace.id} />
+    </> : <>
+      {summary.relationship_mode === 'independent_groups' && <section className="ws-stack">
+        <h3>Workspace overview</h3><p>{summary.executive_overview}</p>
+      </section>}
+      {summary.document_groups.length
+        ? summary.document_groups.map((group) => <DocumentSummaryGroup key={group.group_id} group={group} workspace={workspace} citations={citations} />)
+        : <Notice tone="warning">No document group details were returned.</Notice>}
+    </>}
+    <SummaryLimitations limitations={summary.limitations} />
+  </>
+}
+
 function LiveSummary({ workspace, live }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -40,12 +124,7 @@ function LiveSummary({ workspace, live }) {
       <div className="ws-page-heading"><h2>Analysis summary</h2><button className="button button-primary" disabled={!ready || busy} onClick={generate}>{busy ? 'Generating…' : summary ? 'Regenerate Summary' : 'Generate Summary'}</button></div>
       {error && <Notice tone="error">{error}</Notice>}
       {!summary && <Notice>{ready ? 'Generate a comprehensive summary from the evidence ledger.' : 'Finish processing a document to generate a summary.'}</Notice>}
-      {summary && <>
-        <Notice tone={summary.complete_coverage && !summary.insufficient_evidence ? 'info' : 'warning'}>{summary.complete_coverage ? 'Complete coverage reported' : 'Partial coverage'} · {summary.total_facts_used} evidence facts · {summary.failed_batches} failed batches{summary.insufficient_evidence ? ' · Insufficient evidence' : ''}</Notice>
-        <h3>Executive overview</h3><p>{summary.executive_overview}</p>
-        {[['Key findings', summary.key_findings], ['Important facts', summary.important_facts], ['Contradictions', summary.contradictions]].map(([title, claims]) => claims.length > 0 && <section key={title}><h3>{title}</h3><ul className="ws-findings">{claims.map((claim, index) => <li key={index}><p>{claim.claim}</p><Sources workspaceId={workspace.id} sources={summary.citations.filter((source) => claim.citation_ids.includes(source.citation_id)).map(sourceRecord)} /></li>)}</ul></section>)}
-        {summary.limitations.length > 0 && <><h3>Limitations</h3><ul>{summary.limitations.map((text, index) => <li key={index}>{text}</li>)}</ul></>}
-      </>}
+      {summary && <RelationshipSummary summary={summary} workspace={workspace} />}
     </section>
     <section className="ws-card ws-stack"><h2>Workspace actions</h2><ul className="ws-action-list">{[['documents','Review source documents'],['insights','Explore evidence ledger'],['contradictions','Review contradictions'],['chat','Ask or search your documents'],['processing','View processing details']].map(([path,label]) => <li key={path}><Link to={path}>{label} →</Link></li>)}</ul></section>
   </div>
