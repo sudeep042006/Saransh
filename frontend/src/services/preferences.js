@@ -13,6 +13,7 @@ export function readPreferences(owner) {
     density: saved?.density === 'compact' ? 'compact' : 'comfortable',
     historyView: saved?.historyView === 'grid' ? 'grid' : 'list',
     defaultContext: workspaceContexts.includes(saved?.defaultContext) ? saved.defaultContext : 'General',
+    starredWorkspaces: Array.isArray(saved?.starredWorkspaces) ? saved.starredWorkspaces.filter((id) => typeof id === 'string') : [],
     sidebarCollapsed: saved?.sidebarCollapsed === true,
   }
 }

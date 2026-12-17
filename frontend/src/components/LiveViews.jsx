@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import { Star, Trash2 } from 'lucide-react'
+import { useAuth } from '../context/useAuth'
+import { readChatHistory, writeChatHistory } from '../services/chatHistory'
 import { Link, useOutletContext } from 'react-router-dom'
 import { CitationLink, Notice } from './WorkspaceUI'
 import { sourceRecord, statusText } from '../services/liveWorkspaces'
@@ -12,7 +15,7 @@ export default function LiveViews({ view, children }) {
     case 'processing': return <LiveProcessing />
     case 'insights':
     case 'contradictions': return <Ledger key={view} kind={view} workspace={workspace} api={live.api} />
-    case 'chat': return <LiveChat workspace={workspace} api={live.api} />
+    case 'chat': return <LiveChat key={workspace.id} workspace={workspace} api={live.api} />
     case 'tables': return <Notice>The API does not expose extracted tables. Open Documents to preview workbook sheets and CSV rows from the original files.</Notice>
     default: return null
   }
@@ -198,11 +201,25 @@ function Contradiction({ item, api, workspaceId }) {
 function LiveChat({ workspace, api }) {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState([])
-  const [results, setResults] = useState([])
+  const { user } = useAuth()
+  const [results, setResults] = useState(() => readChatHistory(user.user_id, workspace.id))
+  const [starredOnly, setStarredOnly] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const documents = workspace.documents.filter((item) => item.status === 'completed')
   const ready = documents.length > 0 && !workspace.progress?.processing
+  function saveHistory(next) {
+    writeChatHistory(user.user_id, workspace.id, next)
+    setResults(next)
+  }
+
+  function editHistory(next) {
+    setError('')
+    try { saveHistory(next); setPendingDelete(null) }
+    catch { setError('Could not update chat history in this browser.') }
+  }
+
   async function submit(event) {
     event.preventDefault()
     if (!ready || busy || !query.trim()) return
@@ -213,7 +230,9 @@ function LiveChat({ workspace, api }) {
     try {
       if (!ids.length) throw new Error('Select a processed document.')
       const response = await api[mode](workspace.id, query.trim(), ids)
-      setResults((current) => [...current, { id: crypto.randomUUID(), mode, response }])
+      const next = [...results, { id: crypto.randomUUID(), mode, response, starred: false }]
+      try { saveHistory(next) }
+      catch { setResults(next); setError('This response could not be saved in browser history.') }
       setQuery('')
     } catch (failure) { setError(failure.message) }
     finally { setBusy('') }
@@ -221,12 +240,25 @@ function LiveChat({ workspace, api }) {
 
   return <div className="ws-split">
     <section className="ws-card ws-chat ws-stack">
-      <h2>Ask or search your documents</h2>
+      <div className="ws-page-heading"><h2>Ask or search your documents</h2>
+        <button className="ws-chip" aria-pressed={starredOnly} onClick={() => setStarredOnly(!starredOnly)}><Star size={16} aria-hidden="true" /> Starred chats</button>
+      </div>
+      <p className="ws-muted">Chat history is saved in this browser for your account.</p>
+      {starredOnly && !results.some((result) => result.starred) && <Notice>No starred chats yet.</Notice>}
       {!ready && <Notice>Finish processing a document to use search or Q&amp;A.</Notice>}
       {busy && <Notice>{busy === 'ask' ? 'Generating a cited answer…' : 'Searching documents…'}</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
-      {results.map((result) => <div className="ws-answer" key={result.id} aria-live="polite">
-        <p className="ws-question">{result.response.query}</p>
+      {results.filter((result) => !starredOnly || result.starred).map((result) => <div className="ws-answer" key={result.id} aria-live="polite">
+        <div className="ws-page-heading"><p className="ws-question">{result.response.query}</p>
+          <div className="ws-actions">
+            <button type="button" className="icon-action" disabled={Boolean(busy)} aria-pressed={Boolean(result.starred)} aria-label={result.starred ? 'Unstar chat' : 'Star chat'} onClick={() => editHistory(results.map((item) => item.id === result.id ? { ...item, starred: !item.starred } : item))}><Star aria-hidden="true" /></button>
+            <button type="button" className="icon-action" disabled={Boolean(busy)} aria-label="Delete chat" onClick={() => setPendingDelete(result.id)}><Trash2 aria-hidden="true" /></button>
+          </div>
+        </div>
+        {pendingDelete === result.id && <Notice tone="warning">Delete this entry from browser history? <div className="ws-actions">
+          <button className="button button-outline" onClick={() => setPendingDelete(null)}>Cancel</button>
+          <button className="button button-primary" disabled={Boolean(busy)} onClick={() => editHistory(results.filter((item) => item.id !== result.id))}>Delete Entry</button>
+        </div></Notice>}
         {(result.response.partial_retrieval || result.response.partial) && <Notice tone="warning">Partial retrieval. Some sources may be missing.</Notice>}
         {result.mode === 'ask' ? <>{result.response.insufficient_evidence && <Notice tone="warning">Insufficient evidence for a supported answer.</Notice>}<p>{result.response.answer}</p><Sources workspaceId={workspace.id} sources={result.response.citations.map(sourceRecord)} /></>
           : result.response.results.length ? <ul className="ws-findings">{result.response.results.map((item) => <li key={item.chunk_id}><p>{item.content}</p><Sources workspaceId={workspace.id} sources={[sourceRecord(item)]} /></li>)}</ul> : <Notice>No matching sources were returned.</Notice>}
