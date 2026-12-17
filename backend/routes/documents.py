@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import importlib
 import os
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -22,6 +21,7 @@ from backend.database.supabase_client import (
     get_user_client,
     upload_to_storage,
 )
+from backend.services.processing.orchestrator import run_document_pipeline
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/documents", tags=["documents"])
 
@@ -358,26 +358,14 @@ def get_document_preview(
     )
 
 
-def _resolve_himanshu_pipeline():
-    """Locate Himanshu's verified extraction pipeline entry point without modifying it."""
-    try:
-        mod = importlib.import_module("backend.services.processing.pipeline")
-    except Exception:
-        return None
-    for attr in ("process_document", "run_pipeline", "process_workspace_documents"):
-        fn = getattr(mod, attr, None)
-        if callable(fn):
-            return fn
-    return None
-
-
 @router.post("/process", response_model=ProcessInitiationResponse, status_code=status.HTTP_202_ACCEPTED)
 async def initiate_processing(
     workspace_id: UUID,
+    background_tasks: BackgroundTasks,
     payload: ProcessDocumentsRequest | None = None,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Initiate document processing via Himanshu's verified pipeline interface."""
+    """Initiate background document processing via Himanshu's process_pdf pipeline."""
     try:
         user_client = get_user_client(current_user)
     except SupabaseClientError as exc:
@@ -387,7 +375,7 @@ async def initiate_processing(
 
     q = (
         user_client.table("documents")
-        .select("id, processing_status")
+        .select("id, filename, processing_status")
         .eq("workspace_id", str(workspace_id))
     )
     if payload and payload.document_ids:
@@ -403,20 +391,19 @@ async def initiate_processing(
             detail=f"Processing already in progress for document(s): {active}",
         )
 
-    pipeline_fn = _resolve_himanshu_pipeline()
-    if pipeline_fn is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "Document processing is blocked: Himanshu's extraction pipeline "
-                "(backend/services/processing/pipeline.py) is not yet implemented."
-            ),
+    for doc in docs:
+        background_tasks.add_task(
+            run_document_pipeline,
+            workspace_id=str(workspace_id),
+            document_id=str(doc["id"]),
+            user_id=current_user.user_id,
+            access_token=current_user.access_token,
         )
 
     return ProcessInitiationResponse(
         workspace_id=workspace_id,
         queued_document_ids=[UUID(d["id"]) for d in docs],
         status="queued",
-        message="Processing initiated.",
+        message=f"Queued {len(docs)} document(s) for background processing.",
     )
 

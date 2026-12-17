@@ -1,0 +1,276 @@
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import time
+from pathlib import Path
+from uuid import UUID
+
+from backend.database.document_repository import DocumentRepository
+from backend.database.evidence_repository import EvidenceRepository
+from backend.database.supabase_client import (
+    download_from_storage,
+    get_storage_bucket_name,
+    get_supabase_client,
+    get_user_scoped_client,
+)
+from backend.services.intelligence.contradiction import detect_contradictions
+from backend.services.intelligence.fact_extractor import extract_facts_from_blocks
+from backend.services.processing.pipeline import process_pdf
+from backend.services.retrieval.chunking import chunk_blocks
+from backend.services.retrieval.embeddings import get_embedding_engine
+
+_ACTIVE_TASKS: set[str] = set()
+_ACTIVE_LOCK = asyncio.Lock()
+
+
+def _update_doc_progress(
+    client,
+    workspace_id: str,
+    document_id: str,
+    *,
+    status: str,
+    progress: int,
+    stage: str,
+    processed_pages: int | None = None,
+    page_count: int | None = None,
+    failed_regions_count: int | None = None,
+    error_message: str | None = None,
+    ingestion_duration_ms: int | None = None,
+) -> None:
+    payload: dict = {
+        "processing_status": status,
+        "progress_percent": max(0, min(100, progress)),
+        "current_stage": stage,
+    }
+    if processed_pages is not None:
+        payload["processed_pages"] = processed_pages
+    if page_count is not None:
+        payload["page_count"] = page_count
+    if failed_regions_count is not None:
+        payload["failed_regions_count"] = failed_regions_count
+    if error_message is not None:
+        payload["error_message"] = error_message[:500]
+    if ingestion_duration_ms is not None:
+        payload["ingestion_duration_ms"] = ingestion_duration_ms
+
+    (
+        client.table("documents")
+        .update(payload)
+        .eq("id", document_id)
+        .eq("workspace_id", workspace_id)
+        .execute()
+    )
+
+
+async def run_document_pipeline(
+    *,
+    workspace_id: str,
+    document_id: str,
+    user_id: str,
+    access_token: str,
+    run_intelligence: bool = True,
+) -> dict:
+    """Execute full end-to-end ingestion + intelligence pipeline for one document."""
+    async with _ACTIVE_LOCK:
+        if document_id in _ACTIVE_TASKS:
+            raise RuntimeError(f"Document '{document_id}' is already processing.")
+        _ACTIVE_TASKS.add(document_id)
+
+    t0 = time.perf_counter()
+    user_client = get_user_scoped_client(access_token)
+    storage_client = get_supabase_client()
+
+    try:
+        rows = (
+            user_client.table("documents")
+            .select("id, filename, storage_bucket, storage_path")
+            .eq("id", document_id)
+            .eq("workspace_id", workspace_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if not rows:
+            raise PermissionError("Document not found or access denied.")
+
+        doc = rows[0]
+        filename: str = doc["filename"]
+        ext = Path(filename).suffix.lower()
+        if ext != ".pdf":
+            raise NotImplementedError(
+                f"Spreadsheet parser for '{ext}' is not yet implemented."
+            )
+
+        await asyncio.to_thread(
+            _update_doc_progress,
+            user_client,
+            workspace_id,
+            document_id,
+            status="triaging",
+            progress=10,
+            stage="stage_a_triage",
+        )
+
+        raw_bytes = await asyncio.to_thread(
+            download_from_storage,
+            storage_client,
+            doc["storage_path"],
+            doc.get("storage_bucket") or get_storage_bucket_name(),
+        )
+
+        await asyncio.to_thread(
+            _update_doc_progress,
+            user_client,
+            workspace_id,
+            document_id,
+            status="extracting",
+            progress=25,
+            stage="stage_b_extraction_and_ocr",
+        )
+
+        with tempfile.TemporaryDirectory(prefix="saransh_proc_") as tmp_dir:
+            pdf_path = Path(tmp_dir) / Path(filename).name
+            pdf_path.write_bytes(raw_bytes)
+            blocks = await process_pdf(
+                pdf_path=pdf_path,
+                document_id=UUID(document_id),
+                filename=filename,
+            )
+
+        pages_seen = {b.page for b in blocks if b.page is not None}
+        failed_regions = sum(1 for b in blocks if b.type == "failed")
+
+        await asyncio.to_thread(
+            _update_doc_progress,
+            user_client,
+            workspace_id,
+            document_id,
+            status="aggregating",
+            progress=45,
+            stage="stage_e_chunking_and_persistence",
+            processed_pages=len(pages_seen),
+            page_count=max(pages_seen) if pages_seen else None,
+            failed_regions_count=failed_regions,
+        )
+
+        engine = await asyncio.to_thread(get_embedding_engine)
+        chunks = await asyncio.to_thread(
+            chunk_blocks,
+            blocks,
+            target_tokens=400,
+            overlap_tokens=50,
+            tokenizer=engine.tokenizer,
+        )
+
+        doc_repo = DocumentRepository(user_client)
+        persist_res = await asyncio.to_thread(
+            doc_repo.persist_document_extraction,
+            workspace_id,
+            document_id,
+            blocks,
+            chunks,
+            user_id=user_id,
+        )
+        if not persist_res.ok:
+            raise RuntimeError("Failed to persist extracted blocks or chunks.")
+
+        await asyncio.to_thread(
+            _update_doc_progress,
+            user_client,
+            workspace_id,
+            document_id,
+            status="indexing",
+            progress=65,
+            stage="path_a_vector_indexing",
+        )
+
+        emb_count, emb_failures = await asyncio.to_thread(
+            doc_repo.embed_and_persist_document_chunks,
+            workspace_id,
+            document_id,
+            embedding_engine=engine,
+            user_id=user_id,
+        )
+        if emb_failures:
+            raise RuntimeError(f"Vector indexing failed: {emb_failures[0].error}")
+
+        facts_count = 0
+        contradictions_count = 0
+        if run_intelligence:
+            await asyncio.to_thread(
+                _update_doc_progress,
+                user_client,
+                workspace_id,
+                document_id,
+                status="analyzing",
+                progress=80,
+                stage="path_b_facts_and_contradictions",
+            )
+            ev_repo = EvidenceRepository(user_client)
+            fact_rep = await extract_facts_from_blocks(
+                workspace_id=workspace_id,
+                document_id=document_id,
+                blocks=blocks,
+                evidence_repo=ev_repo,
+                user_id=user_id,
+            )
+            facts_count = fact_rep.facts_persisted
+
+            # Run contradiction detection across all workspace facts
+            ws_fact_rows = await asyncio.to_thread(ev_repo.list_facts, workspace_id)
+            if len(ws_fact_rows) >= 2:
+                from backend.schemas.evidence import EvidenceFact
+
+                ws_facts = [EvidenceFact(**r) for r in ws_fact_rows]
+                con_rep = await detect_contradictions(
+                    workspace_id=workspace_id,
+                    facts=ws_facts,
+                    evidence_repo=ev_repo,
+                    user_id=user_id,
+                )
+                contradictions_count = con_rep.contradictions_found
+
+        duration_ms = round((time.perf_counter() - t0) * 1000)
+        await asyncio.to_thread(
+            _update_doc_progress,
+            user_client,
+            workspace_id,
+            document_id,
+            status="completed",
+            progress=100,
+            stage="completed",
+            processed_pages=len(pages_seen),
+            failed_regions_count=failed_regions,
+            ingestion_duration_ms=duration_ms,
+        )
+
+        return {
+            "document_id": document_id,
+            "blocks_persisted": persist_res.blocks_persisted,
+            "chunks_persisted": persist_res.chunks_persisted,
+            "embeddings_persisted": emb_count,
+            "facts_persisted": facts_count,
+            "contradictions_found": contradictions_count,
+            "duration_ms": duration_ms,
+        }
+    except Exception as exc:
+        try:
+            await asyncio.to_thread(
+                _update_doc_progress,
+                user_client,
+                workspace_id,
+                document_id,
+                status="failed",
+                progress=0,
+                stage="failed",
+                error_message=str(exc) or exc.__class__.__name__,
+            )
+        except Exception:
+            pass
+        raise
+    finally:
+        async with _ACTIVE_LOCK:
+            _ACTIVE_TASKS.discard(document_id)
+
