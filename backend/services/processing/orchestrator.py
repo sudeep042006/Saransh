@@ -16,7 +16,10 @@ from backend.database.supabase_client import (
 )
 from backend.services.intelligence.contradiction import detect_contradictions
 from backend.services.intelligence.fact_extractor import extract_facts_from_blocks
-from backend.services.processing.pipeline import process_pdf
+from backend.services.processing.pipeline import (
+    UnsupportedDocumentFormatError,
+    process_document,
+)
 from backend.services.retrieval.chunking import chunk_blocks
 from backend.services.retrieval.embeddings import get_embedding_engine
 
@@ -98,9 +101,9 @@ async def run_document_pipeline(
         doc = rows[0]
         filename: str = doc["filename"]
         ext = Path(filename).suffix.lower()
-        if ext != ".pdf":
-            raise NotImplementedError(
-                f"Spreadsheet parser for '{ext}' is not yet implemented."
+        if ext not in {".pdf", ".xlsx", ".csv"}:
+            raise UnsupportedDocumentFormatError(
+                f"Unsupported document format '{ext or 'unknown'}'. Supported: .pdf, .xlsx, .csv."
             )
 
         await asyncio.to_thread(
@@ -127,20 +130,20 @@ async def run_document_pipeline(
             document_id,
             status="extracting",
             progress=25,
-            stage="stage_b_extraction_and_ocr",
+            stage="stage_b_unified_extraction",
         )
 
         with tempfile.TemporaryDirectory(prefix="saransh_proc_") as tmp_dir:
-            pdf_path = Path(tmp_dir) / Path(filename).name
-            pdf_path.write_bytes(raw_bytes)
-            blocks = await process_pdf(
-                pdf_path=pdf_path,
+            doc_path = Path(tmp_dir) / Path(filename).name
+            doc_path.write_bytes(raw_bytes)
+            agg = await process_document(
+                file_path=doc_path,
                 document_id=UUID(document_id),
                 filename=filename,
             )
 
-        pages_seen = {b.page for b in blocks if b.page is not None}
-        failed_regions = sum(1 for b in blocks if b.type == "failed")
+        blocks = agg.blocks
+        failed_regions = agg.failed_blocks
 
         await asyncio.to_thread(
             _update_doc_progress,
@@ -150,10 +153,36 @@ async def run_document_pipeline(
             status="aggregating",
             progress=45,
             stage="stage_e_chunking_and_persistence",
-            processed_pages=len(pages_seen),
-            page_count=max(pages_seen) if pages_seen else None,
+            processed_pages=agg.processed_pages if agg.processed_pages is not None else 0,
+            page_count=agg.page_count,
             failed_regions_count=failed_regions,
         )
+
+        if agg.is_empty:
+            duration_ms = round((time.perf_counter() - t0) * 1000)
+            await asyncio.to_thread(
+                _update_doc_progress,
+                user_client,
+                workspace_id,
+                document_id,
+                status="completed",
+                progress=100,
+                stage="completed_empty",
+                processed_pages=0,
+                page_count=agg.page_count,
+                failed_regions_count=0,
+                ingestion_duration_ms=duration_ms,
+            )
+            return {
+                "document_id": document_id,
+                "blocks_persisted": 0,
+                "chunks_persisted": 0,
+                "embeddings_persisted": 0,
+                "facts_persisted": 0,
+                "contradictions_found": 0,
+                "duration_ms": duration_ms,
+                "is_empty": True,
+            }
 
         engine = await asyncio.to_thread(get_embedding_engine)
         chunks = await asyncio.to_thread(
@@ -241,7 +270,8 @@ async def run_document_pipeline(
             status="completed",
             progress=100,
             stage="completed",
-            processed_pages=len(pages_seen),
+            processed_pages=agg.processed_pages if agg.processed_pages is not None else 0,
+            page_count=agg.page_count,
             failed_regions_count=failed_regions,
             ingestion_duration_ms=duration_ms,
         )

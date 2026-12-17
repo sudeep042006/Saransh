@@ -60,7 +60,7 @@ function WorkspaceDraft({ initialFiles }) {
   return <section className="ws-narrow">
     <Link className="ws-crumb" to="/dashboard/workspaces">My Workspaces</Link>
     <h1>Create a workspace</h1>
-    <p>Group documents around a project. Files are uploaded to your Saransh workspace. Spreadsheet processing is currently unavailable.</p>
+    <p>Group documents around a project. Files are uploaded to your Saransh workspace.</p>
     <form className="ws-card ws-stack" onSubmit={submit}>
       <label className="ws-field">Workspace name<input disabled={Boolean(createdId)} required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Q2 planning documents" /></label>
       <label className="ws-field">Workspace context<select disabled={Boolean(createdId)} value={context} onChange={(event) => setContext(event.target.value)}>{workspaceContexts.map((option) => <option key={option}>{option}</option>)}</select></label>

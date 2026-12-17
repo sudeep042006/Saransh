@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
+import Spreadsheet from './Spreadsheet'
 import { Notice } from './WorkspaceUI'
 
 const PDFViewer = lazy(() => import('./PDFViewer'))
@@ -12,14 +13,29 @@ export default function LivePreview({ api, workspaceId, document, citation }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    api.preview(workspaceId, document.id, controller.signal).then((value) => {
+    const signal = controller.signal
+    async function load() {
+      let signed = await api.preview(workspaceId, document.id, signal)
+      let file
+      if (document.format !== 'pdf') {
+        let response = await fetch(signed.signed_url, { signal, referrerPolicy: 'no-referrer' })
+        if ([401, 403, 410].includes(response.status)) {
+          signed = await api.preview(workspaceId, document.id, signal)
+          response = await fetch(signed.signed_url, { signal, referrerPolicy: 'no-referrer' })
+        }
+        if (!response.ok) throw new Error('Could not load the signed spreadsheet preview.')
+        file = await response.blob()
+      }
+      return { signed, file }
+    }
+    load().then(({ signed: value, file }) => {
       if (!controller.signal.aborted) {
-        setPreview({ url: value.signed_url, expires: Date.now() + value.expires_in * 1000 })
+        setPreview({ url: value.signed_url, expires: Date.now() + value.expires_in * 1000, file })
         setError('')
       }
     }).catch((failure) => { if (!controller.signal.aborted) setError(failure.message) })
     return () => controller.abort()
-  }, [api, workspaceId, document.id, attempt])
+  }, [api, workspaceId, document.id, document.format, attempt])
 
   function retry() {
     refreshed.current = false
@@ -43,7 +59,7 @@ export default function LivePreview({ api, workspaceId, document, citation }) {
     event.preventDefault()
     try {
       const value = await api.preview(workspaceId, document.id)
-      setPreview({ url: value.signed_url, expires: Date.now() + value.expires_in * 1000 })
+      setPreview((current) => ({ ...current, url: value.signed_url, expires: Date.now() + value.expires_in * 1000 }))
       const link = window.document.createElement('a')
       link.href = value.signed_url
       link.rel = 'noreferrer'
@@ -57,6 +73,6 @@ export default function LivePreview({ api, workspaceId, document, citation }) {
   return <div className={'ws-stack ws-preview' + (document.format === 'pdf' ? ' ws-preview-pdf' : '')}>
     <a className="ws-download" href={preview.url} download={document.name} rel="noreferrer" onClick={download}><Download size={17} /> Download original</a>
     {document.format === 'pdf' ? <Suspense fallback={<Notice>Loading PDF viewer…</Notice>}><PDFViewer file={preview.url} citation={citation} onPreviewError={recover} /></Suspense>
-      : <Notice>Download the original spreadsheet. Spreadsheet analysis is currently unavailable.</Notice>}
+      : <Spreadsheet document={{ ...document, file: preview.file }} citation={citation} />}
   </div>
 }

@@ -5,52 +5,9 @@ import LivePreview from './LivePreview'
 import DocumentUploader from './DocumentUploader'
 import { Notice } from './WorkspaceUI'
 import { fileSize } from '../services/workspaces'
-import { previewCsv, previewWorkbook, workbookSheets } from '../services/spreadsheetPreview'
+import Spreadsheet from './Spreadsheet'
 
 const PDFViewer = lazy(() => import('./PDFViewer'))
-
-function Spreadsheet({ document, citation }) {
-  const [sheets, setSheets] = useState(null)
-  const [sheet, setSheet] = useState(citation?.sheet)
-  const [preview, setPreview] = useState(null)
-  const [error, setError] = useState('')
-  const csv = document.format === 'csv'
-  const start = citation?.sheet === sheet && citation?.rows ? Math.max(1, citation.rows[0] - 2) : 1
-
-  useEffect(() => {
-    if (csv) return
-    let active = true
-    workbookSheets(document.file).then((names) => {
-      if (!active) return
-      if (!names.length) throw new Error('No sheets were found.')
-      setSheets(names)
-      setSheet((current) => names.includes(current) ? current : names[0])
-    }).catch(() => { if (active) setError('The workbook could not be read. Download the original to inspect it.') })
-    return () => { active = false }
-  }, [csv, document.file])
-
-  useEffect(() => {
-    if (!csv && (!sheets || !sheet)) return
-    let active = true
-    const request = csv ? previewCsv(document.file, start) : previewWorkbook(document.file, sheet, start)
-    request.then((data) => { if (active) setPreview({ sheet, data }) })
-      .catch(() => { if (active) setError('The sheet could not be read. Download the original to inspect it.') })
-    return () => { active = false }
-  }, [csv, document.file, sheet, sheets, start])
-
-  const data = preview?.sheet === sheet ? preview?.data : null
-  return <div className="ws-stack">
-    {sheets && <label className="ws-field">Sheet<select value={sheet} onChange={(event) => { setError(''); setSheet(event.target.value) }}>{sheets.map((item) => <option key={item}>{item}</option>)}</select></label>}
-    {error ? <Notice tone="error">{error}</Notice> : !data ? <Notice>Loading spreadsheet…</Notice> : data.rows.length ? <>
-      <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="Spreadsheet preview"><table className="ws-table"><tbody>{data.rows.map((row, index) => {
-        const number = start + index
-        const highlighted = citation?.rows && citation.sheet === sheet && number >= citation.rows[0] && number <= citation.rows[1]
-        return <tr key={number} className={highlighted ? 'ws-row-highlight' : undefined}><th scope="row">{number}</th>{row.map((value, column) => <td key={column}>{value}</td>)}</tr>
-      })}</tbody></table></div>
-      {data.limited && <p className="ws-muted">Showing a limited preview. Download the original to view the entire file.</p>}
-    </> : <Notice>No rows are available in this preview.</Notice>}
-  </div>
-}
 
 function LocalPreview({ document, citation }) {
   const download = useRef(null)

@@ -45,7 +45,7 @@ export default function Settings() {
       <p>Workspace files are stored through Saransh. Interface preferences are saved in this browser profile.</p>
     </SettingsSection>
     <SettingsSection icon={Info} title="Application">
-      <p><strong>Saransh</strong> · AI Document Intelligence</p><p>Demo workspaces contain fictional documents and sample results. Spreadsheet processing is currently unavailable.</p>
+      <p><strong>Saransh</strong> · AI Document Intelligence</p><p>Demo workspaces contain fictional documents and sample results.</p>
     </SettingsSection>
   </div>
 }

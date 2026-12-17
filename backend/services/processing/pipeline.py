@@ -11,12 +11,18 @@ from backend.schemas.document import (
     validate_unique_block_ids,
 )
 from backend.services.extraction.text_tables import extract_page_blocks
+from backend.services.ingestion.spreadsheet_parser import (
+    DEFAULT_MAX_ROWS_PER_BLOCK,
+    extract_csv_blocks,
+    extract_xlsx_blocks,
+)
 from backend.services.ingestion.triage_router import (
     PDFTriageError,
     PageTriageResult,
     classify_pdf,
 )
 from backend.services.ocr.client import OCRClient, OCRClientResponse
+from backend.services.processing.aggregator import AggregationResult, aggregate_blocks
 
 DEFAULT_OCR_DPI = 200
 
@@ -256,3 +262,51 @@ async def process_pdf(
                 all_blocks.extend(ocr_blocks)
 
     return validate_unique_block_ids(all_blocks)
+
+
+class UnsupportedDocumentFormatError(ValueError):
+    """Raised when a file extension is not supported by the unified pipeline."""
+
+
+async def process_document(
+    file_path: str | Path,
+    document_id: UUID,
+    filename: str | None = None,
+    *,
+    ocr_client: OCRClient | None = None,
+    dpi: int = DEFAULT_OCR_DPI,
+    max_rows_per_block: int = DEFAULT_MAX_ROWS_PER_BLOCK,
+) -> AggregationResult:
+    """Unified extraction entry point routing PDF, XLSX, and CSV to verified parsers."""
+    path = Path(file_path)
+    source_filename = filename or path.name
+    ext = Path(source_filename).suffix.lower() or path.suffix.lower()
+
+    if ext == ".pdf":
+        blocks = await process_pdf(
+            pdf_path=path,
+            document_id=document_id,
+            filename=source_filename,
+            ocr_client=ocr_client,
+            dpi=dpi,
+        )
+    elif ext == ".xlsx":
+        blocks = extract_xlsx_blocks(
+            xlsx_path=path,
+            document_id=document_id,
+            filename=source_filename,
+            max_rows_per_block=max_rows_per_block,
+        )
+    elif ext == ".csv":
+        blocks = extract_csv_blocks(
+            csv_path=path,
+            document_id=document_id,
+            filename=source_filename,
+            max_rows_per_block=max_rows_per_block,
+        )
+    else:
+        raise UnsupportedDocumentFormatError(
+            f"Unsupported document format '{ext or 'unknown'}'. Supported: .pdf, .xlsx, .csv."
+        )
+
+    return aggregate_blocks(blocks, document_id=document_id)

@@ -1,14 +1,13 @@
 const rowLimit = 100
 
 export async function previewCsv(file, start = 1) {
-  const limit = 1024 * 1024
-  const content = (await file.slice(0, limit).text()).replace(/^\uFEFF/, '')
+  const content = (await file.text()).replace(/^\uFEFF/, '')
   const rows = []
   let row = []
   let cell = ''
   let quoted = false
   let number = 0
-  let more = file.size > limit
+  let more = false
 
   function collect() {
     row.push(cell)

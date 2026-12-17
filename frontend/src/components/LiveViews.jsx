@@ -13,7 +13,7 @@ export default function LiveViews({ view, children }) {
     case 'insights':
     case 'contradictions': return <Ledger key={view} kind={view} workspace={workspace} api={live.api} />
     case 'chat': return <LiveChat workspace={workspace} api={live.api} />
-    case 'tables': return <Notice>Extracted table retrieval and spreadsheet processing are currently unavailable. Open Documents to download original spreadsheets.</Notice>
+    case 'tables': return <Notice>The API does not expose extracted tables. Open Documents to preview workbook sheets and CSV rows from the original files.</Notice>
     default: return null
   }
 }
@@ -39,7 +39,7 @@ function LiveSummary({ workspace, live }) {
     <section className="ws-card ws-stack">
       <div className="ws-page-heading"><h2>Analysis summary</h2><button className="button button-primary" disabled={!ready || busy} onClick={generate}>{busy ? 'Generating…' : summary ? 'Regenerate Summary' : 'Generate Summary'}</button></div>
       {error && <Notice tone="error">{error}</Notice>}
-      {!summary && <Notice>{ready ? 'Generate a comprehensive summary from the evidence ledger.' : 'Finish processing a PDF to generate a summary.'}</Notice>}
+      {!summary && <Notice>{ready ? 'Generate a comprehensive summary from the evidence ledger.' : 'Finish processing a document to generate a summary.'}</Notice>}
       {summary && <>
         <Notice tone={summary.complete_coverage && !summary.insufficient_evidence ? 'info' : 'warning'}>{summary.complete_coverage ? 'Complete coverage reported' : 'Partial coverage'} · {summary.total_facts_used} evidence facts · {summary.failed_batches} failed batches{summary.insufficient_evidence ? ' · Insufficient evidence' : ''}</Notice>
         <h3>Executive overview</h3><p>{summary.executive_overview}</p>
@@ -143,7 +143,7 @@ function LiveChat({ workspace, api }) {
   return <div className="ws-split">
     <section className="ws-card ws-chat ws-stack">
       <h2>Ask or search your documents</h2>
-      {!ready && <Notice>Finish processing a PDF to use search or Q&amp;A.</Notice>}
+      {!ready && <Notice>Finish processing a document to use search or Q&amp;A.</Notice>}
       {busy && <Notice>{busy === 'ask' ? 'Generating a cited answer…' : 'Searching documents…'}</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       {results.map((result) => <div className="ws-answer" key={result.id} aria-live="polite">

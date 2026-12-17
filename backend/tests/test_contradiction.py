@@ -18,6 +18,8 @@ from backend.schemas.document import StructuredBlock
 from backend.schemas.evidence import EvidenceFact, deterministic_fact_id
 from backend.services.intelligence.contradiction import (
     detect_contradictions,
+    normalize_entity,
+    normalize_metric,
     normalize_numeric_unit,
     normalize_period,
 )
@@ -117,6 +119,51 @@ def test_unit_normalization_and_false_positive_prevention():
     ]
     rep_fail = asyncio.run(detect_contradictions(workspace_id=ws, facts=policy_facts, llm_router=FailingRouter()))
     assert rep_fail.complete_coverage is False and rep_fail.failed_comparisons == 1
+
+
+def test_cross_format_entity_and_metric_canonicalization():
+    assert normalize_entity("Acme Ltd.") == "acme"
+    assert normalize_entity("Acme Limited") == "acme"
+    assert normalize_metric("Consolidated Revenue") == "revenue"
+    assert normalize_metric("audited_revenue") == "revenue"
+    assert normalize_metric("Net Profit") == "net_profit"
+
+    ws = str(uuid4())
+    d_pdf, d_xlsx = str(uuid4()), str(uuid4())
+    facts = [
+        # PDF prose vs XLSX table with entity & metric aliases -> potential_contradiction
+        _fact(
+            ws, d_pdf, "pdf_b1", "contract.pdf", 1,
+            entity="Acme Ltd.", metric="consolidated revenue",
+            numeric_value=1250.0, raw_value="INR 1,250 crore", unit="INR crore",
+            statement="Acme Ltd. consolidated revenue for FY2024 was INR 1,250 crore.",
+        ),
+        EvidenceFact(
+            id=deterministic_fact_id(d_xlsx, "xlsx_s0_b0", "metric", "Acme revenue FY2024 1180 INR crore"),
+            workspace_id=ws, document_id=d_xlsx, block_id="xlsx_s0_b0",
+            filename="financials.xlsx", page=None, bbox=None,
+            sheet_name="Revenue_Summary", row_range=[1, 2],
+            fact_type="metric", entity="Acme", metric="audited revenue",
+            numeric_value=1180.0, raw_value="1180", unit="INR crore",
+            reporting_period="FY2024",
+            statement="Acme revenue FY2024 1180 INR crore",
+            supporting_excerpt="| Acme | revenue | FY2024 | 1180 | INR crore |",
+        ),
+        # Revenue vs Net Profit for same entity & period -> MUST NOT be compared as contradiction
+        _fact(
+            ws, d_xlsx, "xlsx_s0_b1", "financials.xlsx", 1,
+            entity="Acme Ltd", metric="net profit",
+            numeric_value=180.0, raw_value="180", unit="INR crore",
+            statement="Acme Ltd net profit for FY2024 was 180 INR crore.",
+        ),
+    ]
+    rep = asyncio.run(detect_contradictions(workspace_id=ws, facts=facts))
+    assert rep.contradictions_found == 1
+    c = rep.contradictions[0]
+    assert c.classification == "potential_contradiction"
+    assert c.numeric_delta == 70.0
+    assert {c.fact_a.filename, c.fact_b.filename} == {"contract.pdf", "financials.xlsx"}
+    assert "sheet 'Revenue_Summary'" in c.discrepancy_summary
 
 
 def run_live_contradiction_tests():
@@ -225,6 +272,7 @@ def run_live_contradiction_tests():
 
 if __name__ == "__main__":
     test_unit_normalization_and_false_positive_prevention()
+    test_cross_format_entity_and_metric_canonicalization()
     print("ALL CONTRADICTION UNIT TESTS PASSED")
     run_live_contradiction_tests()
 

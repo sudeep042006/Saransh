@@ -34,6 +34,72 @@ _SCALE_FACTORS: dict[str, float] = {
     "k": 1e3,
 }
 _CURRENCIES = {"inr", "rs", "usd", "eur", "gbp"}
+_ENTITY_SUFFIXES = frozenset(
+    {"ltd", "limited", "inc", "incorporated", "corp", "corporation", "llc", "llp", "plc", "pvt", "private", "co"}
+)
+_GENERIC_ENTITIES = frozenset({"consolidated", "company", "group", "entity", "organization"})
+_METRIC_ALIASES: dict[str, str] = {
+    "revenue": "revenue",
+    "total revenue": "revenue",
+    "consolidated revenue": "revenue",
+    "audited revenue": "revenue",
+    "gross revenue": "revenue",
+    "net revenue": "revenue",
+    "operating revenue": "revenue",
+    "revenue amount": "revenue",
+    "sales": "revenue",
+    "total sales": "revenue",
+    "turnover": "revenue",
+    "ebitda": "ebitda",
+    "adjusted ebitda": "ebitda",
+    "consolidated ebitda": "ebitda",
+    "operating ebitda": "ebitda",
+    "net profit": "net_profit",
+    "net income": "net_profit",
+    "profit after tax": "net_profit",
+    "pat": "net_profit",
+    "net earnings": "net_profit",
+    "gross profit": "gross_profit",
+    "gross margin": "gross_profit",
+    "capex": "capex",
+    "capital expenditure": "capital_expenditure",
+    "capital expenditures": "capital_expenditure",
+    "penalty rate": "penalty_rate",
+    "liquidated damages": "penalty_rate",
+    "liquidated damages cap": "penalty_rate",
+    "force majeure notice": "force_majeure_notice",
+    "notice period": "force_majeure_notice",
+    "force majeure notice period": "force_majeure_notice",
+}
+
+
+def normalize_entity(entity: str | None) -> str:
+    if not entity:
+        return ""
+    cleaned = re.sub(r"[,.;:]+", " ", entity.lower())
+    tokens = [t for t in cleaned.split() if t]
+    while tokens and tokens[-1] in _ENTITY_SUFFIXES:
+        tokens.pop()
+    joined = " ".join(tokens)
+    return "" if joined in _GENERIC_ENTITIES else joined
+
+
+def normalize_metric(metric: str | None) -> str:
+    if not metric:
+        return ""
+    cleaned = re.sub(r"[_-]+", " ", metric.lower())
+    cleaned = re.sub(r"[^a-z0-9\s%]", " ", cleaned)
+    collapsed = _WS_RE.sub(" ", cleaned).strip()
+    return _METRIC_ALIASES.get(collapsed, collapsed)
+
+
+def _format_fact_loc(f: EvidenceFact) -> str:
+    if f.page is not None:
+        return f"{f.filename}, p.{f.page}"
+    if f.sheet_name:
+        rows = f" rows {f.row_range[0]}-{f.row_range[1]}" if f.row_range else ""
+        return f"{f.filename}, sheet '{f.sheet_name}'{rows}"
+    return f.filename
 
 
 class ContradictionLLMClassification(BaseModel):
@@ -207,8 +273,8 @@ def _compare_numeric_pair(
         reporting_period=normalize_period(fa.reporting_period or fb.reporting_period) or None,
         discrepancy_summary=(
             f"Conflicting values for {fa.entity or 'entity'} {fa.metric or 'metric'}: "
-            f"'{fa.raw_value or fa.numeric_value}' ({fa.filename}, p.{fa.page}) vs "
-            f"'{fb.raw_value or fb.numeric_value}' ({fb.filename}, p.{fb.page})."
+            f"'{fa.raw_value or fa.numeric_value}' ({_format_fact_loc(fa)}) vs "
+            f"'{fb.raw_value or fb.numeric_value}' ({_format_fact_loc(fb)})."
         ),
         numeric_delta=display_delta,
         unit=disp_a if _norm_key(disp_a) == _norm_key(disp_b) else base_unit_a,
@@ -235,11 +301,25 @@ async def detect_contradictions(
     if evidence_repo is not None:
         evidence_repo.verify_workspace_ownership(ws_str, user_id=user_id)
 
+    # Collect known canonical entities so facts missing an explicit entity field
+    # can still resolve if the entity name appears in their statement/excerpt.
+    known_entities = sorted(
+        {normalize_entity(f.entity) for f in facts if normalize_entity(f.entity)},
+        key=len,
+        reverse=True,
+    )
+
     # Group by normalized (entity, metric) to avoid global O(n^2)
     buckets: dict[tuple[str, str], list[EvidenceFact]] = {}
     for f in facts:
-        ek = _norm_key(f.entity)
-        mk = _norm_key(f.metric)
+        ek = normalize_entity(f.entity)
+        if not ek and known_entities:
+            haystack = _norm_key(f"{f.statement} {f.supporting_excerpt}")
+            for candidate in known_entities:
+                if re.search(rf"\b{re.escape(candidate)}\b", haystack):
+                    ek = candidate
+                    break
+        mk = normalize_metric(f.metric)
         if not ek and not mk:
             continue
         buckets.setdefault((ek, mk), []).append(f)
