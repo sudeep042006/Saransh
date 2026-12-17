@@ -73,10 +73,97 @@ _METRIC_ALIASES: dict[str, str] = {
 }
 
 
+_ID_CODE_RE = re.compile(r"\b[A-Z]{2,8}[-_]\d{2,}[A-Z0-9_-]*\b")
+_LABELED_ID_RE = re.compile(
+    r"\b(?:sku|product\s*id|item\s*id|contract\s*id|company\s*id|account\s*id|id|code)\s*[:#=-]?\s*([A-Za-z0-9][A-Za-z0-9_-]{2,})\b",
+    re.IGNORECASE,
+)
+_SUPPLIER_RE = re.compile(
+    r"\b(?:supplier|vendor|distributor|counterparty|manufacturer)\s*[:=-]\s*([^|;\n,]+)",
+    re.IGNORECASE,
+)
+_SCOPE_CONSOLIDATED_RE = re.compile(r"\bconsolidated\b", re.IGNORECASE)
+_SCOPE_STANDALONE_RE = re.compile(r"\b(?:standalone|parent[- ]only|unconsolidated)\b", re.IGNORECASE)
+
+
+def _extract_identifiers(fact: EvidenceFact) -> set[str]:
+    text = f"{fact.entity or ''} {fact.condition_text or ''} {fact.statement} {fact.supporting_excerpt}"
+    ids = {m.upper() for m in _ID_CODE_RE.findall(text)}
+    for m in _LABELED_ID_RE.findall(text):
+        ids.add(m.upper())
+    return ids
+
+
+def _extract_scope(fact: EvidenceFact) -> str:
+    text = f"{fact.entity or ''} {fact.metric or ''} {fact.condition_text or ''} {fact.statement}"
+    has_con = bool(_SCOPE_CONSOLIDATED_RE.search(text))
+    has_sta = bool(_SCOPE_STANDALONE_RE.search(text))
+    if has_con and not has_sta:
+        return "consolidated"
+    if has_sta and not has_con:
+        return "standalone"
+    return ""
+
+
+def _extract_supplier_or_row_context(fact: EvidenceFact) -> set[str]:
+    """Extract supplier/vendor or non-numeric Markdown row attributes for context checks."""
+    text = f"{fact.condition_text or ''} {fact.supporting_excerpt}"
+    suppliers = {_norm_key(m) for m in _SUPPLIER_RE.findall(text) if _norm_key(m)}
+    if suppliers:
+        return suppliers
+    if "|" in fact.supporting_excerpt:
+        cells = [c.strip().lower() for c in fact.supporting_excerpt.strip("|").split("|")]
+        # Keep non-numeric descriptive text cells (e.g., supplier/region) excluding entity/metric/unit
+        ek = normalize_entity(fact.entity)
+        mk = normalize_metric(fact.metric)
+        extra = {
+            c for c in cells
+            if c and not re.fullmatch(r"[-+]?[\d,.\s%]+", c)
+            and c not in {ek, mk, _norm_key(fact.unit), _norm_key(fact.reporting_period)}
+            and not _ID_CODE_RE.search(c.upper())
+        }
+        return extra
+    return set()
+
+
+def _check_entity_and_context_compatibility(
+    fa: EvidenceFact,
+    fb: EvidenceFact,
+) -> tuple[bool, str | None]:
+    """Return (is_comparable, non_contradiction_reason_if_any).
+
+    Prevents false positives when facts have different unique IDs (SKU/contract/etc.),
+    missing IDs on one side, different scopes (consolidated vs standalone), or
+    different suppliers/counterparties.
+    """
+    ids_a = _extract_identifiers(fa)
+    ids_b = _extract_identifiers(fb)
+    if ids_a and ids_b:
+        if not (ids_a & ids_b):
+            return False, "different_identifiers"
+    elif ids_a or ids_b:
+        # One fact specifies a concrete SKU/ID and the other lacks it -> do not assume equivalence
+        return False, "missing_identifier_context"
+
+    scope_a = _extract_scope(fa)
+    scope_b = _extract_scope(fb)
+    if scope_a and scope_b and scope_a != scope_b:
+        return False, f"different_scope ({scope_a} vs {scope_b})"
+
+    sup_a = _extract_supplier_or_row_context(fa)
+    sup_b = _extract_supplier_or_row_context(fb)
+    if sup_a and sup_b and not (sup_a & sup_b):
+        return False, "different_supplier_or_context"
+
+    return True, None
+
+
 def normalize_entity(entity: str | None) -> str:
     if not entity:
         return ""
-    cleaned = re.sub(r"[,.;:]+", " ", entity.lower())
+    # Strip any embedded SKU/ID prefix like "PRD-1401 | Eye Mask" -> "Eye Mask" for bucketing
+    cleaned = _ID_CODE_RE.sub(" ", entity)
+    cleaned = re.sub(r"[|,.;:]+", " ", cleaned.lower())
     tokens = [t for t in cleaned.split() if t]
     while tokens and tokens[-1] in _ENTITY_SUFFIXES:
         tokens.pop()
@@ -355,6 +442,36 @@ async def detect_contradictions(
                     skipped_pairs += 1
                     continue
 
+                # Context-aware identity/scope/supplier validation
+                comparable, ctx_reason = _check_entity_and_context_compatibility(fa, fb)
+                if not comparable:
+                    skipped_pairs += 1
+                    if ctx_reason and ctx_reason.startswith("different_scope"):
+                        fa_c, fb_c = _canonical_pair(fa, fb)
+                        records.append(
+                            ContradictionRecord(
+                                id=deterministic_contradiction_id(ws_str, fa_c.id, fb_c.id),
+                                workspace_id=ws_str,
+                                fact_a_id=fa_c.id,
+                                fact_b_id=fb_c.id,
+                                classification="legitimate_difference",
+                                entity=fa_c.entity or fb_c.entity,
+                                metric=fa_c.metric or fb_c.metric,
+                                reporting_period=pa or pb or None,
+                                discrepancy_summary=(
+                                    f"Legitimate scope difference ({ctx_reason}) between "
+                                    f"{_format_fact_loc(fa_c)} and {_format_fact_loc(fb_c)}."
+                                ),
+                                numeric_delta=None,
+                                unit=fa_c.unit or fb_c.unit,
+                                context_notes=ctx_reason,
+                                confidence=0.9,
+                                fact_a=fa_c,
+                                fact_b=fb_c,
+                            )
+                        )
+                    continue
+
                 seen_pairs.add(pair_key)
                 bucket_pairs += 1
                 pairs_evaluated += 1
@@ -391,7 +508,8 @@ async def detect_contradictions(
                 f"Conditions A: {fa_c.condition_text} | Exceptions A: {fa_c.exception_text}\n"
                 f"Claim B ({fb_c.filename}, p.{fb_c.page}): {fb_c.statement}\n"
                 f"Conditions B: {fb_c.condition_text} | Exceptions B: {fb_c.exception_text}\n"
-                "Classify as: potential_contradiction, legitimate_difference, unresolved_conflict, or no_conflict."
+                "Classify as: potential_contradiction (only if both claims refer to the exact same entity, scope, and context), "
+                "legitimate_difference, unresolved_conflict, or no_conflict (use no_conflict for unrelated documents or distinct entities)."
             )
             async with sem:
                 try:

@@ -166,6 +166,163 @@ def test_cross_format_entity_and_metric_canonicalization():
     assert "sheet 'Revenue_Summary'" in c.discrepancy_summary
 
 
+def test_task_16_1_context_aware_contradiction_regression() -> None:
+    """Task 16.1 regression tests for context-aware contradiction validation."""
+    ws = str(uuid4())
+
+    # 1. Same product name ("Eye Mask") but different SKUs -> 0 contradictions
+    f_sku_a = _fact(
+        ws, "doc-inv-1", "b1", "inventory.xlsx", 1,
+        entity="PRD-1401 | Eye Mask", metric="unit cost",
+        numeric_value=10.95, raw_value="10.95", unit="USD",
+        period=None, condition="Supplier: Global Source Direct",
+        statement="PRD-1401 | Eye Mask | Global Source Direct | Unit Cost 10.95",
+    )
+    f_sku_b = _fact(
+        ws, "doc-inv-2", "b2", "inventory.xlsx", 1,
+        entity="PRD-1002 | Eye Mask", metric="unit cost",
+        numeric_value=15.67, raw_value="15.67", unit="USD",
+        period=None, condition="Supplier: Coastal Trading",
+        statement="PRD-1002 | Eye Mask | Coastal Trading | Unit Cost 15.67",
+    )
+    rep_diff_sku = asyncio.run(detect_contradictions(workspace_id=ws, facts=[f_sku_a, f_sku_b]))
+    assert rep_diff_sku.contradictions_found == 0, (
+        f"Expected 0 for different SKUs, got {rep_diff_sku.contradictions_found}"
+    )
+
+    # 2. Different suppliers and prices (even without SKUs) -> 0 contradictions
+    f_sup_a = _fact(
+        ws, "doc-sup-1", "b1", "quotes_a.pdf", 1,
+        entity="Eye Mask", metric="unit cost",
+        numeric_value=10.95, raw_value="10.95", unit="USD",
+        period=None, condition="Supplier: Global Source Direct",
+        statement="Eye Mask from Global Source Direct unit cost 10.95",
+    )
+    f_sup_b = _fact(
+        ws, "doc-sup-2", "b2", "quotes_b.pdf", 1,
+        entity="Eye Mask", metric="unit cost",
+        numeric_value=15.67, raw_value="15.67", unit="USD",
+        period=None, condition="Supplier: Coastal Trading",
+        statement="Eye Mask from Coastal Trading unit cost 15.67",
+    )
+    rep_diff_sup = asyncio.run(detect_contradictions(workspace_id=ws, facts=[f_sup_a, f_sup_b]))
+    assert rep_diff_sup.contradictions_found == 0, (
+        f"Expected 0 for different suppliers, got {rep_diff_sup.contradictions_found}"
+    )
+
+    # 3. Same SKU and comparable context with conflicting prices -> potential_contradiction
+    f_same_sku_a = _fact(
+        ws, "doc-inv-a", "b1", "catalog_v1.xlsx", 1,
+        entity="PRD-1401 | Eye Mask", metric="unit cost",
+        numeric_value=10.95, raw_value="10.95", unit="USD",
+        period="Q1 2025", condition="Supplier: Global Source Direct",
+        statement="PRD-1401 Eye Mask Global Source Direct Unit Cost 10.95",
+    )
+    f_same_sku_b = _fact(
+        ws, "doc-inv-b", "b2", "invoice_q1.pdf", 2,
+        entity="PRD-1401 | Eye Mask", metric="unit cost",
+        numeric_value=15.67, raw_value="15.67", unit="USD",
+        period="Q1 2025", condition="Supplier: Global Source Direct",
+        statement="PRD-1401 Eye Mask Global Source Direct Unit Cost 15.67",
+    )
+    rep_same_sku = asyncio.run(detect_contradictions(workspace_id=ws, facts=[f_same_sku_a, f_same_sku_b]))
+    assert rep_same_sku.contradictions_found == 1
+    assert rep_same_sku.contradictions[0].classification == "potential_contradiction"
+
+    # 4. Consolidated vs. standalone revenue -> legitimate_difference (not potential_contradiction)
+    f_cons = _fact(
+        ws, "doc-fin-1", "b1", "annual_report.pdf", 10,
+        entity="Acme Corp", metric="revenue",
+        numeric_value=1250.0, raw_value="1,250", unit="INR crore",
+        period="FY2024", condition="Consolidated revenue",
+        statement="Acme Corp consolidated revenue FY2024 was INR 1,250 crore",
+    )
+    f_stand = _fact(
+        ws, "doc-fin-2", "b2", "standalone_fs.pdf", 4,
+        entity="Acme Corp", metric="revenue",
+        numeric_value=820.0, raw_value="820", unit="INR crore",
+        period="FY2024", condition="Standalone revenue",
+        statement="Acme Corp standalone revenue FY2024 was INR 820 crore",
+    )
+    rep_scope = asyncio.run(detect_contradictions(workspace_id=ws, facts=[f_cons, f_stand]))
+    assert all(c.classification != "potential_contradiction" for c in rep_scope.contradictions)
+    assert any(c.classification == "legitimate_difference" for c in rep_scope.contradictions)
+
+    # 5. Different reporting periods -> 0 contradictions
+    f_fy23 = _fact(
+        ws, "doc-p-1", "b1", "report_2023.pdf", 5,
+        entity="Beta Corp", metric="revenue",
+        numeric_value=500.0, raw_value="500", unit="INR crore",
+        period="FY2023", statement="Beta Corp revenue FY2023 was INR 500 crore",
+    )
+    f_fy24 = _fact(
+        ws, "doc-p-2", "b2", "report_2024.pdf", 5,
+        entity="Beta Corp", metric="revenue",
+        numeric_value=650.0, raw_value="650", unit="INR crore",
+        period="FY2024", statement="Beta Corp revenue FY2024 was INR 650 crore",
+    )
+    rep_period = asyncio.run(detect_contradictions(workspace_id=ws, facts=[f_fy23, f_fy24]))
+    assert rep_period.contradictions_found == 0
+
+    # 6. Completely unrelated documents -> 0 contradictions (mocked LLM returns no_conflict)
+    class _UnrelatedRouter:
+        async def generate_structured(self, prompt, schema, **kwargs):
+            return type("Resp", (), {
+                "attempts": 1,
+                "parsed": schema(
+                    classification="no_conflict",
+                    confidence=0.98,
+                    explanation="Unrelated documents covering different subjects.",
+                ),
+            })()
+
+    f_epa = _fact(
+        ws, "doc-epa", "b1", "epa_water_report.pdf", 3,
+        fact_type="obligation", entity="Municipal Facility", metric="discharge limit",
+        period="2024", statement="Facility must test effluent turbidity weekly.",
+    )
+    f_retail = _fact(
+        ws, "doc-ret", "b2", "retail_policy.pdf", 1,
+        fact_type="obligation", entity="Municipal Facility", metric="discharge limit",
+        period="2024", statement="Customers may return unopened sleepwear within 30 days.",
+    )
+    rep_unrelated = asyncio.run(
+        detect_contradictions(workspace_id=ws, facts=[f_epa, f_retail], llm_router=_UnrelatedRouter())
+    )
+    assert rep_unrelated.contradictions_found == 0
+
+    # 7. Genuine semantic contradiction (same-document legal obligation conflict) -> potential_contradiction
+    class _ConflictRouter:
+        async def generate_structured(self, prompt, schema, **kwargs):
+            return type("Resp", (), {
+                "attempts": 1,
+                "parsed": schema(
+                    classification="potential_contradiction",
+                    confidence=0.92,
+                    explanation="Clause 4.1 requires 15 business days notice while Clause 9.2 requires 30 calendar days for the same termination event.",
+                ),
+            })()
+
+    f_sem_a = _fact(
+        ws, "doc-contract", "b1", "master_agreement.pdf", 4,
+        fact_type="obligation", entity="Vendor", metric="termination notice",
+        period="2024", condition="termination for convenience",
+        statement="Vendor must provide 15 business days written notice for termination for convenience.",
+    )
+    f_sem_b = _fact(
+        ws, "doc-contract", "b9", "master_agreement.pdf", 9,
+        fact_type="obligation", entity="Vendor", metric="termination notice",
+        period="2024", condition="termination for convenience",
+        statement="Vendor must provide 30 calendar days written notice for termination for convenience.",
+    )
+    rep_semantic = asyncio.run(
+        detect_contradictions(workspace_id=ws, facts=[f_sem_a, f_sem_b], llm_router=_ConflictRouter())
+    )
+    assert rep_semantic.contradictions_found == 1
+    assert rep_semantic.contradictions[0].classification == "potential_contradiction"
+    assert rep_semantic.contradictions[0].fact_a.document_id == rep_semantic.contradictions[0].fact_b.document_id
+
+
 def run_live_contradiction_tests():
     admin = get_supabase_client()
     auth_client = get_supabase_auth_client()
@@ -273,6 +430,7 @@ def run_live_contradiction_tests():
 if __name__ == "__main__":
     test_unit_normalization_and_false_positive_prevention()
     test_cross_format_entity_and_metric_canonicalization()
+    test_task_16_1_context_aware_contradiction_regression()
     print("ALL CONTRADICTION UNIT TESTS PASSED")
     run_live_contradiction_tests()
 

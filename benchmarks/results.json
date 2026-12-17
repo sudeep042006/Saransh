@@ -1,0 +1,202 @@
+{
+  "traditional_rag": {
+    "ingestion": {
+      "ingestion_latency_ms": 1002.88,
+      "chunks_indexed": 3,
+      "ingestion_api_requests": 0
+    },
+    "summary_latency_ms": 2049.5,
+    "summary_api_requests": 1,
+    "metrics": {
+      "answer_accuracy": 0.8,
+      "cross_doc_accuracy": 1.0,
+      "citation_file_recall": 1.0,
+      "unsupported_answer_rate": 0.0,
+      "summary_fact_coverage": 0.8333,
+      "contradictions_detected": 0,
+      "avg_query_latency_ms": 3822.72,
+      "query_api_requests": 6
+    },
+    "queries": [
+      {
+        "id": "q1_pdf_rev",
+        "category": "single_doc_financial",
+        "answer": "Acme Ltd consolidated revenue for FY2024 was INR 1,250 crore.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "annual_report.pdf"
+        ],
+        "valid_citations": 1,
+        "invalid_citations": 0,
+        "latency_ms": 2970.68,
+        "api_requests": 1
+      },
+      {
+        "id": "q2_xlsx_compliance",
+        "category": "spreadsheet_lookup",
+        "answer": "In financials.xlsx, the Compliance_Code is 00421, the Deadline is 2025-03-31 00:00:00, and the Penalty_Rate is 0.145.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "financials.xlsx"
+        ],
+        "valid_citations": 1,
+        "invalid_citations": 0,
+        "latency_ms": 1945.07,
+        "api_requests": 1
+      },
+      {
+        "id": "q3_csv_ebitda",
+        "category": "csv_lookup",
+        "answer": "According to audit_notes.csv, the EBITDA is 250 INR crore and the Code is 00789.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "audit_notes.csv"
+        ],
+        "valid_citations": 1,
+        "invalid_citations": 0,
+        "latency_ms": 4929.77,
+        "api_requests": 1
+      },
+      {
+        "id": "q4_cross_doc",
+        "category": "cross_document_reasoning",
+        "answer": "Acme Ltd FY2024 revenue is reported as INR 1,250 crore in annual_report.pdf and INR 1,180 crore in financials.xlsx. The FY2024 EBITDA from audit_notes.csv is INR 250 crore.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "annual_report.pdf",
+          "audit_notes.csv",
+          "financials.xlsx"
+        ],
+        "valid_citations": 3,
+        "invalid_citations": 0,
+        "latency_ms": 5423.78,
+        "api_requests": 1
+      },
+      {
+        "id": "q5_legal_exception",
+        "category": "legal_exception",
+        "answer": "Under Clause 12.1, liquidated damages are capped at 10% of the contract value, with an exception for cases where gross negligence is proven.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "annual_report.pdf"
+        ],
+        "valid_citations": 1,
+        "invalid_citations": 0,
+        "latency_ms": 3365.0,
+        "api_requests": 1
+      },
+      {
+        "id": "q6_unanswerable",
+        "category": "unsupported_refusal",
+        "answer": "There is insufficient evidence in the provided context to determine Acme Ltd's R&D expenditure in FY2022.",
+        "insufficient_evidence": true,
+        "cited_files": [],
+        "valid_citations": 0,
+        "invalid_citations": 0,
+        "latency_ms": 4302.03,
+        "api_requests": 1
+      }
+    ]
+  },
+  "saransh": {
+    "ingestion": {
+      "ingestion_latency_ms": 20277.13,
+      "blocks_extracted": 8,
+      "chunks_indexed": 8,
+      "facts_extracted": 12,
+      "ingestion_api_requests": 8
+    },
+    "summary_latency_ms": 32259.17,
+    "summary_api_requests": 1,
+    "metrics": {
+      "answer_accuracy": 1.0,
+      "cross_doc_accuracy": 1.0,
+      "citation_file_recall": 1.0,
+      "unsupported_answer_rate": 0.0,
+      "summary_fact_coverage": 0.0,
+      "contradictions_detected": 2,
+      "avg_query_latency_ms": 4146.17,
+      "query_api_requests": 6
+    },
+    "queries": [
+      {
+        "id": "q1_pdf_rev",
+        "category": "single_doc_financial",
+        "answer": "Acme Ltd's consolidated revenue for FY2024 was INR 1,250 crore.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "annual_report.pdf"
+        ],
+        "valid_citations": 1,
+        "rejected_citations": 0,
+        "latency_ms": 2152.88,
+        "api_requests": 1
+      },
+      {
+        "id": "q2_xlsx_compliance",
+        "category": "spreadsheet_lookup",
+        "answer": "In financials.xlsx, the Compliance_Code is 00421, the Deadline is 2025-03-31T00:00:00, and the Penalty_Rate is 14.5%.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "financials.xlsx"
+        ],
+        "valid_citations": 1,
+        "rejected_citations": 0,
+        "latency_ms": 6749.6,
+        "api_requests": 1
+      },
+      {
+        "id": "q3_csv_ebitda",
+        "category": "csv_lookup",
+        "answer": "According to audit_notes.csv, the EBITDA is 250 INR crore and the Code is 00789.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "audit_notes.csv"
+        ],
+        "valid_citations": 1,
+        "rejected_citations": 0,
+        "latency_ms": 5820.12,
+        "api_requests": 1
+      },
+      {
+        "id": "q4_cross_doc",
+        "category": "cross_document_reasoning",
+        "answer": "Acme Ltd's FY2024 revenue is reported as INR 1,250 crore in annual_report.pdf and INR 1,180 crore in financials.xlsx. The FY2024 EBITDA from audit_notes.csv is INR 250 crore.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "annual_report.pdf",
+          "audit_notes.csv",
+          "financials.xlsx"
+        ],
+        "valid_citations": 3,
+        "rejected_citations": 0,
+        "latency_ms": 2371.69,
+        "api_requests": 1
+      },
+      {
+        "id": "q5_legal_exception",
+        "category": "legal_exception",
+        "answer": "Under Clause 12.1, liquidated damages are capped at 10% of the contract value, with an exception in cases where gross negligence is proven.",
+        "insufficient_evidence": false,
+        "cited_files": [
+          "annual_report.pdf"
+        ],
+        "valid_citations": 1,
+        "rejected_citations": 0,
+        "latency_ms": 2867.16,
+        "api_requests": 1
+      },
+      {
+        "id": "q6_unanswerable",
+        "category": "unsupported_refusal",
+        "answer": "I am sorry, but the provided sources do not contain information regarding Acme Ltd's R&D expenditure in FY2022.",
+        "insufficient_evidence": true,
+        "cited_files": [],
+        "valid_citations": 0,
+        "rejected_citations": 0,
+        "latency_ms": 4915.59,
+        "api_requests": 1
+      }
+    ]
+  }
+}

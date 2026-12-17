@@ -19,9 +19,10 @@ _WS_RE = re.compile(r"\s+")
 
 _SYSTEM_PROMPT = """You are Saransh's precision evidence-extraction engine.
 Extract all important factual claims from the provided document blocks, including:
-- Entities, metrics, numerical values (with exact raw_value and normalized numeric_value), and units
+- Entities (ALWAYS preserve unique identifiers such as SKU, product ID, contract ID, or account code alongside the entity name when present, e.g., "PRD-1401 | Eye Mask")
+- Metrics, numerical values (with exact raw_value and normalized numeric_value), and units
 - Dates and reporting periods
-- Legal/policy obligations, conditions (condition_text), and exceptions (exception_text)
+- Legal/policy obligations, conditions (include supplier/vendor, scope such as consolidated vs. standalone, and location in condition_text when present), and exceptions (exception_text)
 - Key factual statements
 
 CRITICAL RULES:

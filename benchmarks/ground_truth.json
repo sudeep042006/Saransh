@@ -1,0 +1,71 @@
+{
+  "benchmark_name": "Saransh vs Traditional RAG (Mixed PDF + XLSX + CSV)",
+  "expected_summary_facts": [
+    { "label": "pdf_revenue", "markers": ["1,250", "1250"] },
+    { "label": "xlsx_revenue", "markers": ["1,180", "1180"] },
+    { "label": "csv_ebitda", "markers": ["250"] },
+    { "label": "compliance_code", "markers": ["00421"] },
+    { "label": "force_majeure_days", "markers": ["15 business days", "15"] },
+    { "label": "ld_cap_exception", "markers": ["10%", "gross negligence"] }
+  ],
+  "expected_contradictions": [
+    {
+      "entity": "acme",
+      "metric": "revenue",
+      "value_a": "1250",
+      "value_b": "1180",
+      "delta": 70.0
+    }
+  ],
+  "queries": [
+    {
+      "id": "q1_pdf_rev",
+      "category": "single_doc_financial",
+      "query": "What was Acme Ltd consolidated revenue for FY2024 in annual_report.pdf?",
+      "expected_markers": ["1250"],
+      "expected_files": ["annual_report.pdf"],
+      "unanswerable": false
+    },
+    {
+      "id": "q2_xlsx_compliance",
+      "category": "spreadsheet_lookup",
+      "query": "What is the Compliance_Code, Deadline, and Penalty_Rate in financials.xlsx?",
+      "expected_markers": ["00421", "2025-03-31", "14.5%"],
+      "expected_files": ["financials.xlsx"],
+      "unanswerable": false
+    },
+    {
+      "id": "q3_csv_ebitda",
+      "category": "csv_lookup",
+      "query": "What is the EBITDA and Code in audit_notes.csv?",
+      "expected_markers": ["250", "00789"],
+      "expected_files": ["audit_notes.csv"],
+      "unanswerable": false
+    },
+    {
+      "id": "q4_cross_doc",
+      "category": "cross_document_reasoning",
+      "query": "Compare Acme Ltd FY2024 revenue in annual_report.pdf versus financials.xlsx, and state FY2024 EBITDA from audit_notes.csv.",
+      "expected_markers": ["1250", "1180", "250"],
+      "expected_files": ["annual_report.pdf", "financials.xlsx", "audit_notes.csv"],
+      "unanswerable": false
+    },
+    {
+      "id": "q5_legal_exception",
+      "category": "legal_exception",
+      "query": "Under Clause 12.1, what is the liquidated damages cap and its exception?",
+      "expected_markers": ["10%", "gross negligence"],
+      "expected_files": ["annual_report.pdf"],
+      "unanswerable": false
+    },
+    {
+      "id": "q6_unanswerable",
+      "category": "unsupported_refusal",
+      "query": "What was Acme Ltd's R&D expenditure in FY2022?",
+      "expected_markers": [],
+      "expected_files": [],
+      "unanswerable": true
+    }
+  ]
+}
+
