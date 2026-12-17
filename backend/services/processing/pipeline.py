@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 from uuid import UUID
 
 import pymupdf
+
+from backend.config import settings
 
 from backend.schemas.document import (
     StructuredBlock,
@@ -182,14 +185,17 @@ async def process_pdf(
     filename: str | None = None,
     ocr_client: OCRClient | None = None,
     dpi: int = DEFAULT_OCR_DPI,
+    ocr_concurrency: int | None = None,
 ) -> list[StructuredBlock]:
-    """Process a PDF sequentially using triage, native extraction, and OCR."""
+    """Process a PDF using triage, native extraction, and bounded parallel OCR."""
     path = Path(pdf_path)
     source_filename = filename or path.name
     client = ocr_client or OCRClient()
+    max_ocr = max(1, settings.ocr_concurrency if ocr_concurrency is None else ocr_concurrency)
 
     triage_results: list[PageTriageResult] = classify_pdf(path)
-    all_blocks: list[StructuredBlock] = []
+    page_blocks_map: dict[int, list[StructuredBlock]] = {}
+    ocr_tasks: list[tuple[int, bytes, int, int, float, float, list[StructuredBlock]]] = []
 
     with pymupdf.open(str(path)) as document:
         if not document.is_pdf:
@@ -204,7 +210,7 @@ async def process_pdf(
                 continue
 
             if triage.status == "failed":
-                all_blocks.append(
+                page_blocks_map[page_number] = [
                     StructuredBlock(
                         document_id=document_id,
                         filename=source_filename,
@@ -219,7 +225,7 @@ async def process_pdf(
                         sheet_name=None,
                         row_range=None,
                     )
-                )
+                ]
                 continue
 
             page = document.load_page(page_number - 1)
@@ -234,32 +240,63 @@ async def process_pdf(
                     filename=source_filename,
                     page_number=page_number,
                 )
-                all_blocks.extend(native_blocks)
+            page_blocks_map[page_number] = list(native_blocks)
 
             if triage.requires_ocr:
                 pixmap = page.get_pixmap(dpi=dpi, alpha=False)
                 png_bytes = pixmap.tobytes("png")
-                pointer_id = f"{document_id}_p{page_number}_ocr"
+                ocr_tasks.append(
+                    (
+                        page_number,
+                        png_bytes,
+                        pixmap.width,
+                        pixmap.height,
+                        float(page.rect.width),
+                        float(page.rect.height),
+                        native_blocks,
+                    )
+                )
 
+    if ocr_tasks:
+        sem = asyncio.Semaphore(max_ocr)
+
+        async def _run_ocr(
+            page_number: int,
+            png_bytes: bytes,
+            render_w: int,
+            render_h: int,
+            page_w: float,
+            page_h: float,
+            native_blocks: list[StructuredBlock],
+        ) -> tuple[int, list[StructuredBlock]]:
+            pointer_id = f"{document_id}_p{page_number}_ocr"
+            async with sem:
                 ocr_result = await client.recognize_image(
                     png_bytes,
                     filename=f"{source_filename}_p{page_number}.png",
                     pointer_id=pointer_id,
                 )
+            ocr_blocks = _ocr_response_to_blocks(
+                ocr_result,
+                document_id=document_id,
+                filename=source_filename,
+                page_number=page_number,
+                render_width=render_w,
+                render_height=render_h,
+                page_width=page_w,
+                page_height=page_h,
+                existing_native_blocks=native_blocks,
+                starting_reading_order=len(native_blocks),
+            )
+            return page_number, ocr_blocks
 
-                ocr_blocks = _ocr_response_to_blocks(
-                    ocr_result,
-                    document_id=document_id,
-                    filename=source_filename,
-                    page_number=page_number,
-                    render_width=pixmap.width,
-                    render_height=pixmap.height,
-                    page_width=float(page.rect.width),
-                    page_height=float(page.rect.height),
-                    existing_native_blocks=native_blocks,
-                    starting_reading_order=len(native_blocks),
-                )
-                all_blocks.extend(ocr_blocks)
+        ocr_outputs = await asyncio.gather(*(_run_ocr(*t) for t in ocr_tasks))
+        for page_number, ocr_blocks in ocr_outputs:
+            page_blocks_map.setdefault(page_number, []).extend(ocr_blocks)
+
+    all_blocks: list[StructuredBlock] = []
+    for triage in triage_results:
+        all_blocks.extend(page_blocks_map.get(triage.page_number, []))
 
     return validate_unique_block_ids(all_blocks)
 

@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import time
+import weakref
 from pathlib import Path
 from uuid import UUID
+
+from backend.config import settings
 
 from backend.database.document_repository import DocumentRepository
 from backend.database.evidence_repository import EvidenceRepository
@@ -25,6 +28,20 @@ from backend.services.retrieval.embeddings import get_embedding_engine
 
 _ACTIVE_TASKS: set[str] = set()
 _ACTIVE_LOCK = asyncio.Lock()
+_WS_CON_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = weakref.WeakKeyDictionary()
+
+
+def _get_ws_lock(workspace_id: str) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    per_loop = _WS_CON_LOCKS.get(loop)
+    if per_loop is None:
+        per_loop = {}
+        _WS_CON_LOCKS[loop] = per_loop
+    lock = per_loop.get(workspace_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        per_loop[workspace_id] = lock
+    return lock
 
 
 def _update_doc_progress(
@@ -73,6 +90,7 @@ async def run_document_pipeline(
     user_id: str,
     access_token: str,
     run_intelligence: bool = True,
+    run_contradictions: bool = True,
 ) -> dict:
     """Execute full end-to-end ingestion + intelligence pipeline for one document."""
     async with _ACTIVE_LOCK:
@@ -248,18 +266,29 @@ async def run_document_pipeline(
             facts_count = fact_rep.facts_persisted
 
             # Run contradiction detection across all workspace facts
-            ws_fact_rows = await asyncio.to_thread(ev_repo.list_facts, workspace_id)
-            if len(ws_fact_rows) >= 2:
-                from backend.schemas.evidence import EvidenceFact
-
-                ws_facts = [EvidenceFact(**r) for r in ws_fact_rows]
-                con_rep = await detect_contradictions(
-                    workspace_id=workspace_id,
-                    facts=ws_facts,
-                    evidence_repo=ev_repo,
-                    user_id=user_id,
+            if run_contradictions:
+                await asyncio.to_thread(
+                    _update_doc_progress,
+                    user_client,
+                    workspace_id,
+                    document_id,
+                    status="analyzing",
+                    progress=90,
+                    stage="path_b_contradiction_detection",
                 )
-                contradictions_count = con_rep.contradictions_found
+                async with _get_ws_lock(workspace_id):
+                    ws_fact_rows = await asyncio.to_thread(ev_repo.list_facts, workspace_id)
+                    if len(ws_fact_rows) >= 2:
+                        from backend.schemas.evidence import EvidenceFact
+
+                        ws_facts = [EvidenceFact(**r) for r in ws_fact_rows]
+                        con_rep = await detect_contradictions(
+                            workspace_id=workspace_id,
+                            facts=ws_facts,
+                            evidence_repo=ev_repo,
+                            user_id=user_id,
+                        )
+                        contradictions_count = con_rep.contradictions_found
 
         duration_ms = round((time.perf_counter() - t0) * 1000)
         await asyncio.to_thread(
@@ -303,4 +332,49 @@ async def run_document_pipeline(
     finally:
         async with _ACTIVE_LOCK:
             _ACTIVE_TASKS.discard(document_id)
+
+
+async def run_workspace_batch(
+    *,
+    workspace_id: str,
+    document_ids: list[str],
+    user_id: str,
+    access_token: str,
+    max_concurrency: int | None = None,
+    run_intelligence: bool = True,
+) -> list[dict | BaseException]:
+    """Process multiple documents with bounded concurrency and one consistent contradiction pass."""
+    limit = max(1, settings.document_concurrency if max_concurrency is None else max_concurrency)
+    sem = asyncio.Semaphore(limit)
+
+    async def _run_one(doc_id: str):
+        async with sem:
+            return await run_document_pipeline(
+                workspace_id=workspace_id,
+                document_id=doc_id,
+                user_id=user_id,
+                access_token=access_token,
+                run_intelligence=run_intelligence,
+                run_contradictions=False,
+            )
+
+    results = await asyncio.gather(*(_run_one(did) for did in document_ids), return_exceptions=True)
+
+    if run_intelligence and any(not isinstance(r, BaseException) for r in results):
+        user_client = get_user_scoped_client(access_token)
+        ev_repo = EvidenceRepository(user_client)
+        async with _get_ws_lock(workspace_id):
+            ws_fact_rows = await asyncio.to_thread(ev_repo.list_facts, workspace_id)
+            if len(ws_fact_rows) >= 2:
+                from backend.schemas.evidence import EvidenceFact
+
+                ws_facts = [EvidenceFact(**r) for r in ws_fact_rows]
+                await detect_contradictions(
+                    workspace_id=workspace_id,
+                    facts=ws_facts,
+                    evidence_repo=ev_repo,
+                    user_id=user_id,
+                )
+
+    return list(results)
 

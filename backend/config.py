@@ -31,6 +31,14 @@ class Settings(BaseSettings):
         validation_alias="CORS_ORIGINS",
     )
 
+    azure_openai_endpoint: str = Field(default="", validation_alias="AZURE_OPENAI_ENDPOINT")
+    azure_openai_api_key: str = Field(default="", validation_alias="AZURE_OPENAI_API_KEY")
+    azure_openai_deployment: str = Field(
+        default="gpt-4.1-mini", validation_alias="AZURE_OPENAI_DEPLOYMENT"
+    )
+    azure_openai_tpm: int = Field(default=200000, validation_alias="AZURE_OPENAI_TPM")
+    azure_openai_rpm: int = Field(default=200, validation_alias="AZURE_OPENAI_RPM")
+
     gemini_api_key: str = Field(default="", validation_alias="GEMINI_API_KEY")
     openrouter_api_key: str = Field(
         default="",
@@ -42,6 +50,18 @@ class Settings(BaseSettings):
         validation_alias="OPENROUTER_MODEL",
     )
     llm_timeout_seconds: float = Field(default=30.0, validation_alias="LLM_TIMEOUT_SECONDS")
+
+    # Performance & Concurrency Settings (2 vCPU / 4 GiB RAM defaults)
+    embedding_batch_size: int = Field(default=16, validation_alias="EMBEDDING_BATCH_SIZE")
+    db_write_batch_size: int = Field(default=150, validation_alias="DB_WRITE_BATCH_SIZE")
+    fact_batch_size: int = Field(default=8, validation_alias="FACT_BATCH_SIZE")
+    fact_max_batch_chars: int = Field(default=6000, validation_alias="FACT_MAX_BATCH_CHARS")
+    document_concurrency: int = Field(default=2, validation_alias="DOCUMENT_CONCURRENCY")
+    ocr_concurrency: int = Field(default=2, validation_alias="OCR_CONCURRENCY")
+    llm_max_concurrency: int = Field(default=4, validation_alias="LLM_MAX_CONCURRENCY")
+    summary_single_pass_max_chars: int = Field(
+        default=80000, validation_alias="SUMMARY_SINGLE_PASS_MAX_CHARS"
+    )
 
     @property
     def resolved_jwks_url(self) -> str:

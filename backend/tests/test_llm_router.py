@@ -7,6 +7,7 @@ from backend.services.providers.llm_router import (
     LLMAuthError,
     LLMMalformedResponseError,
     LLMRouter,
+    clear_provider_cooldowns,
     get_llm_router,
 )
 
@@ -41,9 +42,13 @@ def test_unit_success_retry_fallback_and_errors():
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            clear_provider_cooldowns()
             router = LLMRouter(
+                azure_openai_api_key="",
                 gemini_api_key="fake-gem-key",
                 openrouter_api_key="fake-or-key",
+                primary_provider="gemini",
+                fallback_provider="openrouter",
                 max_retries_per_provider=1,
                 http_client=client,
             )
@@ -94,11 +99,105 @@ def test_unit_success_retry_fallback_and_errors():
 
     asyncio.run(run_bad_json())
 
+    # 4. Azure OpenAI primary priority -> Gemini fallback on 429 + exhaustion cooldown
+    clear_provider_cooldowns()
+    az_calls = []
+
+    def az_handler(request: httpx.Request) -> httpx.Response:
+        az_calls.append(str(request.url))
+        if "services.ai.azure.com" in str(request.url):
+            return httpx.Response(429, headers={"Retry-After": "0.1"}, json={"error": "quota"})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"entity": "Acme", "metric": "Revenue", "value": 1250.0, "unit": "INR crore"}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    async def run_az():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(az_handler)) as client:
+            router = LLMRouter(
+                azure_openai_endpoint="https://mock-res.services.ai.azure.com/api/projects/p1",
+                azure_openai_api_key="secret-az-key",
+                azure_openai_deployment="gpt-4.1-mini",
+                gemini_api_key="fake-gem",
+                openrouter_api_key="fake-or",
+                max_retries_per_provider=1,
+                http_client=client,
+            )
+            r1 = await router.generate_structured("Extract", _FactSample)
+            assert r1.provider == "gemini" and r1.fallback_used is True
+            assert len([u for u in az_calls if "services.ai.azure.com" in u]) == 2
+            # Next call must skip exhausted azure_openai during cooldown
+            r2 = await router.generate_structured("Extract", _FactSample)
+            assert r2.provider == "gemini"
+            assert len([u for u in az_calls if "services.ai.azure.com" in u]) == 2
+
+    asyncio.run(run_az())
+    clear_provider_cooldowns()
+
+    # 5. Temporary 429 with Retry-After waits and resumes on Azure without falling back
+    resume_calls = 0
+
+    def resume_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal resume_calls
+        resume_calls += 1
+        if resume_calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "0.15"}, json={"error": "temporary tpm"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"entity": "Acme", "metric": "Revenue", "value": 1250.0, "unit": "INR crore"}'}}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
+            },
+        )
+
+    async def run_resume():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(resume_handler)) as client:
+            router = LLMRouter(
+                azure_openai_endpoint="https://mock-res.services.ai.azure.com/api/projects/p1",
+                azure_openai_api_key="secret-az-key",
+                azure_openai_deployment="gpt-4.1-mini",
+                gemini_api_key="fake-gem",
+                max_retries_per_provider=1,
+                http_client=client,
+            )
+            r = await router.generate_structured("Extract", _FactSample)
+            assert r.provider == "azure_openai" and r.fallback_used is False and r.attempts == 2
+
+    asyncio.run(run_resume())
+    clear_provider_cooldowns()
+
 
 def run_live_api_tests():
     router = get_llm_router()
 
     async def run():
+        clear_provider_cooldowns()
+        # 0. Azure OpenAI primary (default provider priority) text & structured
+        az_text = await router.generate_text(
+            "Reply with exactly two words: Saransh ready.",
+            max_tokens=64,
+        )
+        assert az_text.provider == "azure_openai"
+        az_struct = await router.generate_structured(
+            "Extract from text: 'Acme revenue was 1250 INR crore in FY2024.'",
+            _FactSample,
+            max_tokens=256,
+        )
+        assert az_struct.provider == "azure_openai"
+        assert az_struct.parsed.value == 1250.0
+
         # 1. Gemini text & structured
         gem_text = await router.generate_text(
             "Reply with exactly two words: Saransh ready.",
@@ -129,6 +228,8 @@ def run_live_api_tests():
         assert or_struct.parsed.value == 1250.0
 
         return {
+            "azure_text": {"provider": az_text.provider, "model": az_text.model, "latency_ms": az_text.latency_ms, "text": az_text.text},
+            "azure_structured": {"provider": az_struct.provider, "model": az_struct.model, "latency_ms": az_struct.latency_ms, "parsed": az_struct.parsed.model_dump()},
             "gemini_text": {"model": gem_text.model, "latency_ms": gem_text.latency_ms, "text": gem_text.text},
             "gemini_structured": {"model": gem_struct.model, "latency_ms": gem_struct.latency_ms, "parsed": gem_struct.parsed.model_dump()},
             "openrouter_text": {"model": or_text.model, "latency_ms": or_text.latency_ms, "text": or_text.text},
