@@ -1,0 +1,97 @@
+# Azure Container Apps template for ca-saransh-backend
+# Resource Group: rg-saransh-prod | Region: uaenorth | Environment: cae-saransh-prod
+properties:
+  environmentId: /subscriptions/<SUBSCRIPTION_ID>/resourceGroups/rg-saransh-prod/providers/Microsoft.App/managedEnvironments/cae-saransh-prod
+  configuration:
+    activeRevisionsMode: Single
+    ingress:
+      external: true
+      targetPort: 8000
+      transport: auto
+    registries:
+      - server: acrsaransh.azurecr.io
+        identity: system
+    secrets:
+      - name: supabase-url
+        value: "<SUPABASE_URL>"
+      - name: supabase-publishable-key
+        value: "<SUPABASE_PUBLISHABLE_KEY>"
+      - name: supabase-secret-key
+        value: "<SUPABASE_SECRET_KEY>"
+      - name: azure-openai-endpoint
+        value: "<AZURE_OPENAI_ENDPOINT>"
+      - name: azure-openai-api-key
+        value: "<AZURE_OPENAI_API_KEY>"
+      - name: gemini-api-key
+        value: "<GEMINI_API_KEY>"
+      - name: openrouter-api-key
+        value: "<OPENROUTER_API>"
+  template:
+    containers:
+      - name: ca-saransh-backend
+        image: acrsaransh.azurecr.io/saransh-backend:<COMMIT_SHA>
+        resources:
+          cpu: 2.0
+          memory: 4.0Gi
+        env:
+          - name: SUPABASE_URL
+            secretRef: supabase-url
+          - name: SUPABASE_PUBLISHABLE_KEY
+            secretRef: supabase-publishable-key
+          - name: SUPABASE_SECRET_KEY
+            secretRef: supabase-secret-key
+          - name: SUPABASE_JWKS_URL
+            value: "https://<PROJECT_REF>.supabase.co/auth/v1/.well-known/jwks.json"
+          - name: SUPABASE_STORAGE_BUCKET
+            value: "saransh"
+          - name: OCR_SERVICE_URL
+            value: "http://ca-saransh-ocr"
+          - name: CORS_ORIGINS
+            value: '["https://<YOUR_SWA_HOST>.azurestaticapps.net"]'
+          - name: AZURE_OPENAI_ENDPOINT
+            secretRef: azure-openai-endpoint
+          - name: AZURE_OPENAI_API_KEY
+            secretRef: azure-openai-api-key
+          - name: AZURE_OPENAI_DEPLOYMENT
+            value: "gpt-4.1-mini"
+          - name: AZURE_OPENAI_TPM
+            value: "200000"
+          - name: AZURE_OPENAI_RPM
+            value: "200"
+          - name: GEMINI_API_KEY
+            secretRef: gemini-api-key
+          - name: OPENROUTER_API
+            secretRef: openrouter-api-key
+          - name: DOCUMENT_CONCURRENCY
+            value: "2"
+          - name: OCR_CONCURRENCY
+            value: "2"
+          - name: EMBEDDING_BATCH_SIZE
+            value: "16"
+          - name: DB_WRITE_BATCH_SIZE
+            value: "150"
+          - name: FACT_BATCH_SIZE
+            value: "8"
+          - name: FACT_MAX_BATCH_CHARS
+            value: "6000"
+          - name: LLM_MAX_CONCURRENCY
+            value: "4"
+          - name: SUMMARY_SINGLE_PASS_MAX_CHARS
+            value: "80000"
+        probes:
+          - type: Liveness
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          - type: Readiness
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+    scale:
+      minReplicas: 1
+      maxReplicas: 1
+

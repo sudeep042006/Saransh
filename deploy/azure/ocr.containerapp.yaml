@@ -1,0 +1,37 @@
+# Azure Container Apps template for ca-saransh-ocr (internal-only)
+# Resource Group: rg-saransh-prod | Region: uaenorth | Environment: cae-saransh-prod
+properties:
+  environmentId: /subscriptions/<SUBSCRIPTION_ID>/resourceGroups/rg-saransh-prod/providers/Microsoft.App/managedEnvironments/cae-saransh-prod
+  configuration:
+    activeRevisionsMode: Single
+    ingress:
+      external: false
+      targetPort: 8001
+      transport: auto
+    registries:
+      - server: acrsaransh.azurecr.io
+        identity: system
+  template:
+    containers:
+      - name: ca-saransh-ocr
+        image: acrsaransh.azurecr.io/saransh-ocr:<COMMIT_SHA>
+        resources:
+          cpu: 1.0
+          memory: 2.0Gi
+        probes:
+          - type: Liveness
+            httpGet:
+              path: /health
+              port: 8001
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          - type: Readiness
+            httpGet:
+              path: /health
+              port: 8001
+            initialDelaySeconds: 15
+            periodSeconds: 15
+    scale:
+      minReplicas: 1
+      maxReplicas: 2
+

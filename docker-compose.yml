@@ -1,0 +1,41 @@
+services:
+  ocr:
+    build:
+      context: .
+      dockerfile: ocr_service/Dockerfile
+    image: saransh-ocr:local
+    platform: linux/amd64
+    container_name: saransh-ocr-local
+    ports:
+      - "8001:8001"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8001/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: saransh-backend:local
+    platform: linux/amd64
+    container_name: saransh-backend-local
+    env_file:
+      - ./backend/.env
+    environment:
+      OCR_SERVICE_URL: http://ocr:8001
+      CORS_ORIGINS: '["http://localhost:5173","http://127.0.0.1:5173"]'
+    ports:
+      - "8000:8000"
+    depends_on:
+      ocr:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
