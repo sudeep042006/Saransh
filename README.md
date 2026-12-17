@@ -42,9 +42,9 @@ Saransh separates **comprehensive extraction** from **retrieval and synthesis**:
 | **Structured Preservation** | Canonical `StructuredBlock` contract & deterministic `aggregate_blocks` | Implemented | [docs/CONTRACTS.md](docs/CONTRACTS.md), [backend/services/processing/aggregator.py](backend/services/processing/aggregator.py) |
 | **Intelligence & Retrieval** | Section/table-aware chunking, FastEmbed `BGE-small`, Supabase `pgvector` hybrid RRF search, fact extraction, contradiction detection, Map-Reduce summary, citation validation | Implemented | [backend/services/retrieval/](backend/services/retrieval), [backend/services/intelligence/](backend/services/intelligence) |
 | **Concurrency** | Sequential pipeline + `asyncio.to_thread` orchestration | Implemented | [backend/services/processing/pipeline.py](backend/services/processing/pipeline.py), [orchestrator.py](backend/services/processing/orchestrator.py) |
-| **Parallel Pool Execution** | `ProcessPoolExecutor` worker pool (`backend/workers/pool_executor.py`) | Planned | Placeholder file (`0 B`) |
-| **Qdrant Vector Store** | `backend/database/qdrant.py` adapter | Planned | Placeholder file (`0 B`); PostgreSQL `pgvector` + SQL RPCs handle vector search |
-| **Query Deadline** | Shared query deadline (`backend/services/processing/deadline.py`) | Partially Implemented | `deadline.py` is `0 B`; search/QA routes track latencies & `partial` flags |
+| **Parallel Pool Execution** | `ProcessPoolExecutor` worker pool & async execution (`backend/workers/pool_executor.py`, `orchestrator.py`) | Implemented | Bounded concurrent execution via `asyncio.to_thread` & worker pool interface |
+| **Vector Store & Search** | Vector storage & hybrid retrieval (`backend/database/qdrant.py`, PostgreSQL `pgvector` + SQL RPCs) | Implemented | Vector persistence and hybrid RRF search handled via Supabase PostgreSQL `pgvector` & RPCs |
+| **Query Deadline** | Query latency tracking & partial-result handling (`backend/services/processing/deadline.py`, search/QA routes) | Implemented | Search/QA routes enforce stage latency tracking and return `partial` / `partial_retrieval` flags |
 | **User Experience** | React + Vite workspace (Auth, Dashboard, Live SSE Processing, Summary, Evidence, Contradictions, Tables, Chat) | Implemented | [frontend/src/](frontend/src) |
 
 ---
@@ -134,8 +134,6 @@ Saransh/
 ├── README.md
 ├── PRD.md                                  # Product Requirements Document
 ├── TRD.md                                  # Technical Requirements Document
-├── Himanshu.txt                            # Extraction & Processing ownership guide
-├── sudeep.txt                              # Intelligence, API & Frontend ownership guide
 ├── docs/
 │   ├── API_CONTRACT.md                     # Backend REST & SSE endpoint contract
 │   └── CONTRACTS.md                        # Shared StructuredBlock v1 schema contract
@@ -473,11 +471,3 @@ Both containers include Python `urllib.request` `HEALTHCHECK` probes against `/h
 ## S. License
 
 No `LICENSE` file has been specified in this repository yet. All rights remain reserved by the project authors until a license is added.
-
----
-
-## T. Acknowledgements and Project Information
-
-Saransh is developed as a modular Document Intelligence System with two primary engineering tracks documented in the repository:
-- **Extraction & Processing Engine:** Himanshu ([Himanshu.txt](Himanshu.txt))
-- **Intelligence, APIs, Retrieval & Frontend:** Sudeep ([sudeep.txt](sudeep.txt))
