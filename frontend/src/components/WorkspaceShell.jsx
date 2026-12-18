@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, ChartNoAxesColumn, Clock, Folder, GraduationCap, House, Landmark, Menu, PanelLeftClose, PanelLeftOpen, Plus, Scale, Search, Settings, X } from 'lucide-react'
+import { ArrowRight, BookOpen, ChartNoAxesColumn, Clock, Folder, GraduationCap, House, Landmark, Menu, PanelLeftClose, PanelLeftOpen, Plus, Scale, Search, Settings, X } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/useAuth'
 import { workspaceContexts, workspaceService } from '../services/workspaces'
@@ -23,8 +23,10 @@ export default function WorkspaceShell() {
   const mainRef = useRef(null)
   useLayoutEffect(() => { mainRef.current?.scrollTo(0, 0) }, [location.pathname])
   const menuOpen = menuLocation === location.key
-  const [search, setSearch] = useState('')
-  const searchInput = useRef(null)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteQuery, setPaletteQuery] = useState('')
+  const [paletteIndex, setPaletteIndex] = useState(0)
+  const paletteInputRef = useRef(null)
   const generation = useRef(0)
 
   const refresh = useCallback(async () => {
@@ -46,7 +48,9 @@ export default function WorkspaceShell() {
     const onKey = (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        searchInput.current?.focus()
+        setPaletteQuery('')
+        setPaletteIndex(0)
+        setPaletteOpen(true)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -67,7 +71,11 @@ export default function WorkspaceShell() {
     navigate('/dashboard/workspaces/' + item.id)
   }
 
-  const recent = [...(workspaces ?? []), ...(demo ? [demo] : [])].sort((a, b) => b.openedAt - a.openedAt).slice(0, 5)
+  const allItems = useMemo(
+    () => [...(workspaces ?? []), ...(demo ? [demo] : [])],
+    [workspaces, demo],
+  )
+  const recent = [...allItems].sort((a, b) => b.openedAt - a.openedAt).slice(0, 5)
   function updatePreferences(changes) {
     const next = { ...preferences, ...changes }
     writePreferences(owner, next)
@@ -76,10 +84,52 @@ export default function WorkspaceShell() {
 
   const options = { owner, workspaces, refresh, save, preferences, updatePreferences, api, demo, openDemo }
 
-  function runSearch(event) {
-    event.preventDefault()
-    const query = search.trim()
-    navigate('/dashboard/workspaces' + (query ? '?' + new URLSearchParams({ q: query }) : ''))
+  const paletteResults = useMemo(() => {
+    const q = paletteQuery.trim().toLowerCase()
+    const quickActions = [
+      { id: 'act-new', label: 'Create New Workspace', meta: 'Action', to: '/dashboard/new', kind: 'action' },
+      { id: 'act-all', label: 'Browse All Workspaces', meta: 'Navigation', to: '/dashboard/workspaces', kind: 'action' },
+      { id: 'act-home', label: 'Go to Dashboard Home', meta: 'Navigation', to: '/dashboard', kind: 'action' },
+      { id: 'act-settings', label: 'Open Settings', meta: 'Preferences', to: '/dashboard/settings', kind: 'action' },
+    ]
+    const wsMatches = allItems
+      .filter((item) => !q || item.name.toLowerCase().includes(q) || (item.context || '').toLowerCase().includes(q))
+      .slice(0, 6)
+      .map((item) => ({ id: item.id, label: item.name, meta: item.context || 'Workspace', to: '/dashboard/workspaces/' + item.id, kind: 'workspace' }))
+    const actionMatches = quickActions.filter((act) => !q || act.label.toLowerCase().includes(q) || act.meta.toLowerCase().includes(q))
+    return [...wsMatches, ...actionMatches]
+  }, [allItems, paletteQuery])
+
+  useEffect(() => {
+    if (paletteOpen) {
+      requestAnimationFrame(() => paletteInputRef.current?.focus())
+    }
+  }, [paletteOpen])
+
+  function handlePaletteSelect(item) {
+    if (!item) return
+    setPaletteOpen(false)
+    setPaletteQuery('')
+    navigate(item.to)
+  }
+
+  function handlePaletteKeyDown(event) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      setPaletteOpen(false)
+      return
+    }
+    if (!paletteResults.length) return
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setPaletteIndex((prev) => (prev + 1) % paletteResults.length)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setPaletteIndex((prev) => (prev - 1 + paletteResults.length) % paletteResults.length)
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      handlePaletteSelect(paletteResults[Math.min(paletteIndex, paletteResults.length - 1)])
+    }
   }
 
   return (
@@ -93,11 +143,16 @@ export default function WorkspaceShell() {
         }}>{preferences.sidebarCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</button>
         <Brand to="/dashboard" />
         <span className="brand-description">AI Document Intelligence</span>
-        <form className="workspace-search" role="search" onSubmit={runSearch}>
+        <button
+          type="button"
+          className="workspace-search ws-search-trigger"
+          aria-label="Search workspaces or jump to command (Ctrl K)"
+          onClick={() => { setPaletteQuery(''); setPaletteIndex(0); setPaletteOpen(true) }}
+        >
           <Search size={18} aria-hidden="true" />
-          <input ref={searchInput} value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search workspaces" placeholder="Search workspaces" />
+          <span>Search workspaces or jump…</span>
           <kbd>Ctrl K</kbd>
-        </form>
+        </button>
         <div className="header-actions">
           <Link className="button button-primary" to="/dashboard/new"><Plus aria-hidden="true" /> New Workspace</Link>
           <details className="account-menu">
@@ -116,7 +171,7 @@ export default function WorkspaceShell() {
           </nav>
           <section className="ws-recent"><h2><Clock /> Recent Workspaces</h2>
             <div className="ws-recent-items" tabIndex={0} role="region" aria-label="Recent workspaces list">
-            {recent.length ? recent.map((item) => <NavLink key={item.id} to={'/dashboard/workspaces/' + item.id}><Folder /><span>{item.name}{item.scenario && <small>Demo</small>}</span></NavLink>) : <p>{workspaces ? 'Your recently opened workspaces will appear here.' : 'Loading workspaces…'}</p>}
+            {recent.length ? recent.map((item) => <NavLink key={item.id} to={'/dashboard/workspaces/' + item.id}><Folder /><span className="ws-recent-name">{item.name}{item.scenario && <small>Demo</small>}</span><i className="ws-recent-dot" aria-hidden="true" /></NavLink>) : <p>{workspaces ? 'Your recently opened workspaces will appear here.' : 'Loading workspaces…'}</p>}
             </div>
           </section>
           <section><h2>Quick Start</h2>
@@ -132,6 +187,49 @@ export default function WorkspaceShell() {
             : <Outlet context={options} />}
         </main>
       </div>
+      {paletteOpen && (
+        <div className="ws-cmd-backdrop" role="presentation" onClick={() => setPaletteOpen(false)}>
+          <div
+            className="ws-cmd-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick command palette"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={handlePaletteKeyDown}
+          >
+            <div className="ws-cmd-input-row">
+              <Search size={18} aria-hidden="true" />
+              <input
+                ref={paletteInputRef}
+                value={paletteQuery}
+                onChange={(event) => { setPaletteQuery(event.target.value); setPaletteIndex(0) }}
+                placeholder="Jump to workspace or action…"
+                aria-label="Command palette search"
+              />
+              <kbd>Esc</kbd>
+            </div>
+            <div className="ws-cmd-list" role="listbox">
+              {paletteResults.length ? paletteResults.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === paletteIndex}
+                  className={'ws-cmd-item' + (idx === paletteIndex ? ' is-selected' : '')}
+                  onMouseEnter={() => setPaletteIndex(idx)}
+                  onClick={() => handlePaletteSelect(item)}
+                >
+                  {item.kind === 'workspace' ? <Folder size={16} aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}
+                  <span className="ws-cmd-label">{item.label}</span>
+                  <span className="ws-cmd-meta">{item.meta}</span>
+                </button>
+              )) : (
+                <div className="ws-cmd-empty">No matching workspaces or actions.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

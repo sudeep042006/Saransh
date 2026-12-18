@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Trash2 } from 'lucide-react'
+import { ArrowLeft, Settings, Trash2, X } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { Notice, Spinner, StatusBadge } from '../components/WorkspaceUI'
 import { workspaceService } from '../services/workspaces'
@@ -166,11 +166,126 @@ function WorkspaceFrame({ workspace, live, save }) {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const scrollRef = useRef(null)
+  const titleRef = useRef(null)
+  const metaRef = useRef(null)
+  const tabsBarRef = useRef(null)
+  const settingsMenuRef = useRef(null)
+  const flipRectsRef = useRef(null)
+  const flipRafRef = useRef(0)
+  const hoverTimerRef = useRef(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [hasCollapsedOnce, setHasCollapsedOnce] = useState(false)
+  const [hoverExpanded, setHoverExpanded] = useState(false)
   useLayoutEffect(() => { scrollRef.current?.scrollTo(0, 0) }, [pathname])
   const results = workspace.scenario ? workspaceService.results(workspace) : null
   const base = '/dashboard/workspaces/' + workspace.id
+
+  function captureFlipSnapshot() {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const title = titleRef.current
+    const meta = metaRef.current
+    const tabsBar = tabsBarRef.current
+    const content = scrollRef.current
+    if (!title || !meta || !tabsBar || !content) return
+    flipRectsRef.current = {
+      title: title.getBoundingClientRect(),
+      meta: meta.getBoundingClientRect(),
+      tabsBar: tabsBar.getBoundingClientRect(),
+      content: content.getBoundingClientRect(),
+    }
+  }
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      captureFlipSnapshot()
+      setHasCollapsedOnce(true)
+    }, 520)
+    return () => {
+      clearTimeout(timer)
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+      if (flipRafRef.current) cancelAnimationFrame(flipRafRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!menuOpen) return undefined
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [menuOpen])
+
+  const isCompact = hasCollapsedOnce && !hoverExpanded
+
+  useLayoutEffect(() => {
+    const prev = flipRectsRef.current
+    flipRectsRef.current = null
+    if (!prev) return
+    const title = titleRef.current
+    const meta = metaRef.current
+    const tabsBar = tabsBarRef.current
+    const content = scrollRef.current
+    if (!title || !meta || !tabsBar || !content) return
+
+    const pairs = [
+      { el: title, first: prev.title, scale: true },
+      { el: meta, first: prev.meta, scale: false },
+      { el: tabsBar, first: prev.tabsBar, scale: false },
+      { el: content, first: prev.content, yOnly: true },
+    ]
+
+    for (const item of pairs) {
+      const last = item.el.getBoundingClientRect()
+      const dx = item.yOnly ? 0 : item.first.left - last.left
+      const dy = item.first.top - last.top
+      const sx = item.scale && last.width > 0 ? item.first.height / Math.max(1, last.height) : 1
+      item.el.style.transition = 'none'
+      item.el.style.transformOrigin = 'top left'
+      item.el.style.willChange = 'transform'
+      item.el.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${sx.toFixed(4)})`
+    }
+
+    if (flipRafRef.current) cancelAnimationFrame(flipRafRef.current)
+    flipRafRef.current = requestAnimationFrame(() => {
+      flipRafRef.current = requestAnimationFrame(() => {
+        flipRafRef.current = 0
+        for (const item of pairs) {
+          item.el.style.transition = 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)'
+          item.el.style.transform = 'translate3d(0px, 0px, 0px) scale(1)'
+        }
+      })
+    })
+  }, [isCompact])
+
+  function handleTitleMouseEnter() {
+    if (!isCompact || hoverTimerRef.current) return
+    hoverTimerRef.current = setTimeout(() => {
+      hoverTimerRef.current = null
+      captureFlipSnapshot()
+      setHoverExpanded(true)
+    }, 1050)
+  }
+
+  function handleTitleMouseLeave() {
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+  }
+
+  function handleHeaderMouseLeave() {
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+    if (hoverExpanded) {
+      captureFlipSnapshot()
+      setHoverExpanded(false)
+    }
+  }
 
   async function handleDeleteWorkspace() {
     if (!live?.api || deleting) return
@@ -189,30 +304,95 @@ function WorkspaceFrame({ workspace, live, save }) {
   }
 
   return <article className="ws-detail">
-    <header className="ws-detail-header">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-        <Link className="ws-crumb" to="/dashboard/workspaces">My Workspaces</Link>
-        {!workspace.scenario && live?.api && (
-          <button
-            type="button"
-            className="button button-outline"
-            disabled={deleting}
-            onClick={handleDeleteWorkspace}
-            style={{ color: '#b3261e', borderColor: '#f2b8b5' }}
+    <header
+      className={'ws-detail-header' + (isCompact ? ' is-compact' : ' is-expanded')}
+      onMouseLeave={handleHeaderMouseLeave}
+    >
+      <div className="ws-header-main">
+        <div className="ws-header-left">
+          <Link className="ws-crumb" to="/dashboard/workspaces" title="Back to My Workspaces">
+            <ArrowLeft size={14} aria-hidden="true" />
+            <span className="ws-crumb-label">My Workspaces</span>
+          </Link>
+          <h1
+            ref={titleRef}
+            className="ws-title"
+            title={workspace.name}
+            onMouseEnter={handleTitleMouseEnter}
+            onMouseLeave={handleTitleMouseLeave}
           >
-            {deleting ? <><Spinner size={16} /> Deleting…</> : <><Trash2 size={16} aria-hidden="true" /> Delete Workspace</>}
-          </button>
-        )}
+            {workspace.name}
+          </h1>
+        </div>
+        <div ref={metaRef} className="ws-meta ws-meta-dynamic">
+          <span>{workspace.context}</span>
+          <span>{workspace.documents.length} {workspace.documents.length === 1 ? 'document' : 'documents'}</span>
+          <StatusBadge workspace={workspace} />
+        </div>
       </div>
       {deleteError && <Notice tone="error">{deleteError}</Notice>}
-      <h1 title={workspace.name}>{workspace.name}</h1>
-      <div className="ws-meta"><span>{workspace.context}</span><span>{workspace.documents.length} {workspace.documents.length === 1 ? 'document' : 'documents'}</span><StatusBadge workspace={workspace} /></div>
       {workspace.scenario && <Notice>Demo workspace · Fictional documents, progress snapshots, and example results.</Notice>}
       {workspace.scenario === 'partial' && <Notice tone="warning">Partial sample results. Part of one source could not be extracted.</Notice>}
-      <nav className="ws-tabs" aria-label="Workspace sections">{tabs.map(([path, title]) => <NavLink key={path} end to={path ? base + '/' + path : base}>{title}{path === 'contradictions' && results?.contradictions.length ? ' (' + results.contradictions.length + ')' : ''}</NavLink>)}</nav>
+      <div ref={tabsBarRef} className="ws-tabs-bar">
+        <nav className="ws-tabs" aria-label="Workspace sections">{tabs.map(([path, title]) => <NavLink key={path} end to={path ? base + '/' + path : base}>{title}{path === 'contradictions' && results?.contradictions.length ? ' (' + results.contradictions.length + ')' : ''}</NavLink>)}</nav>
+        {!workspace.scenario && live?.api && (
+          <div className="ws-tabs-settings">
+            <button
+              type="button"
+              className="icon-action ws-tab-settings-btn"
+              aria-label="Workspace settings"
+              aria-expanded={menuOpen}
+              aria-controls="ws-right-settings-drawer"
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              <Settings size={17} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
     </header>
     <div ref={scrollRef} className={'ws-detail-content' + (pathname === base + '/documents' ? ' documents-content' : '')} tabIndex={0} role="region" aria-label="Workspace content">
       <Outlet context={{ workspace, results, save, live }} />
     </div>
+    {!workspace.scenario && live?.api && (
+      <>
+        {menuOpen && (
+          <div
+            className="ws-right-drawer-backdrop"
+            aria-hidden="true"
+            onClick={() => setMenuOpen(false)}
+          />
+        )}
+        <aside
+          id="ws-right-settings-drawer"
+          ref={settingsMenuRef}
+          className={'ws-right-drawer' + (menuOpen ? ' is-open' : '')}
+          aria-label="Workspace settings"
+          aria-hidden={!menuOpen}
+        >
+          <div className="ws-right-drawer-head">
+            <h2>Settings</h2>
+            <button
+              type="button"
+              className="icon-action"
+              aria-label="Close settings"
+              onClick={() => setMenuOpen(false)}
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="ws-right-drawer-body">
+            <button
+              type="button"
+              className="button button-outline ws-delete-btn"
+              disabled={deleting}
+              onClick={handleDeleteWorkspace}
+            >
+              {deleting ? <><Spinner size={15} /> Deleting…</> : <><Trash2 size={15} aria-hidden="true" /> Delete Workspace</>}
+            </button>
+          </div>
+        </aside>
+      </>
+    )}
   </article>
 }

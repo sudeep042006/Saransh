@@ -1,5 +1,5 @@
 import AuthForm from '../components/AuthForm'
 
 export default function Register() {
-  return <AuthForm registration />
+  return <AuthForm key="register" registration />
 }

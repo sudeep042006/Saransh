@@ -43,8 +43,8 @@ export default function WorkspaceHistory() {
     .filter((workspace) => !starredOnly || starred.includes(workspace.id))
     .sort((a, b) => b.updatedAt - a.updatedAt)
 
-  return <section>
-    <div className="ws-page-heading"><div><h1>My Workspaces</h1><p>Find your document collections.</p></div><Link className="button button-primary" to="/dashboard/new"><Plus /> New Workspace</Link></div>
+  return <section className="ws-enter">
+    <div className="ws-page-heading"><div><div className="ws-history-head-row"><h1>My Workspaces</h1><span className="ws-count-pill">{visible.length}</span></div><p>Find your document collections.</p></div><Link className="button button-primary" to="/dashboard/new"><Plus /> New Workspace</Link></div>
     {error && <Notice tone="error">{error}</Notice>}
     <div className="ws-toolbar">
       <button className="ws-chip" aria-pressed={starredOnly} onClick={() => updateFilter('filter', starredOnly ? '' : 'starred')}><Star size={16} aria-hidden="true" /> Starred workspaces</button>
