@@ -2,7 +2,7 @@ import { ArrowRight, FileText, X } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
 import DocumentUploader from '../components/DocumentUploader'
-import { Notice } from '../components/WorkspaceUI'
+import { Notice, Spinner } from '../components/WorkspaceUI'
 import { fileSize, workspaceContexts } from '../services/workspaces'
 
 const fileKey = (file) => JSON.stringify([file.name, file.size, file.lastModified])
@@ -68,7 +68,7 @@ function WorkspaceDraft({ initialFiles }) {
       {files.length > 0 && <ul className="ws-file-list">{files.map((file, index) => <li key={index}><FileText size={18} aria-hidden="true" /><span>{file.name}<small>{fileSize(file.size)}</small></span><button type="button" className="icon-action" aria-label={'Remove ' + file.name} onClick={() => setFiles((current) => current.filter((_, item) => item !== index))}><X size={18} /></button></li>)}</ul>}
       {error && <Notice tone="error">{error}</Notice>}
       {createdId && <Link className="ws-crumb" to={'/dashboard/workspaces/' + createdId + '/documents'}>Open saved workspace</Link>}
-      <div className="ws-actions"><Link className="button button-outline" to="/dashboard">Cancel</Link><button className="button button-primary" disabled={saving || !name.trim()}>{saving ? 'Saving…' : (createdId ? 'Retry Upload' : 'Create Workspace')} <ArrowRight size={18} /></button></div>
+      <div className="ws-actions"><Link className="button button-outline" to="/dashboard">Cancel</Link><button className="button button-primary" disabled={saving || !name.trim()}>{saving ? <><Spinner size={16} /> {createdId ? 'Uploading…' : 'Saving…'}</> : <>{createdId ? 'Retry Upload' : 'Create Workspace'} <ArrowRight size={18} /></>}</button></div>
     </form>
   </section>
 }

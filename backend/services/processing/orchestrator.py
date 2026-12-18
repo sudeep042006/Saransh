@@ -26,10 +26,18 @@ from backend.services.processing.pipeline import (
 )
 from backend.services.retrieval.chunking import chunk_blocks
 from backend.services.retrieval.embeddings import get_embedding_engine
+from backend.services.retrieval.hybrid_search import invalidate_workspace_search_cache
 
 _ACTIVE_TASKS: set[str] = set()
 _ACTIVE_LOCK = asyncio.Lock()
+_LIVE_DOC_PROGRESS: dict[str, dict] = {}
 _WS_CON_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = weakref.WeakKeyDictionary()
+
+
+def get_live_document_progress(document_id: str) -> dict | None:
+    """Return latest in-memory per-page progress for an actively extracting document."""
+    entry = _LIVE_DOC_PROGRESS.get(str(document_id))
+    return dict(entry) if entry is not None else None
 
 
 def _get_ws_lock(workspace_id: str) -> asyncio.Lock:
@@ -57,6 +65,7 @@ def _update_doc_progress(
     page_count: int | None = None,
     failed_regions_count: int | None = None,
     error_message: str | None = None,
+    clear_error: bool = False,
     ingestion_duration_ms: int | None = None,
 ) -> None:
     payload: dict = {
@@ -70,8 +79,11 @@ def _update_doc_progress(
         payload["page_count"] = page_count
     if failed_regions_count is not None:
         payload["failed_regions_count"] = failed_regions_count
-    if error_message is not None:
-        payload["error_message"] = error_message[:500]
+    if clear_error:
+        payload["error_message"] = None
+    elif error_message is not None:
+        cleaned_err = error_message.replace("\x00", "").encode("utf-8", errors="replace").decode("utf-8")
+        payload["error_message"] = cleaned_err[:500]
     if ingestion_duration_ms is not None:
         payload["ingestion_duration_ms"] = ingestion_duration_ms
 
@@ -138,7 +150,7 @@ async def run_document_pipeline(
                 f"Unsupported document format '{ext or 'unknown'}'. Supported: .pdf, .xlsx, .csv."
             )
 
-        doc_repo = DocumentRepository(user_client)
+        doc_repo = DocumentRepository(storage_client)
         existing_block_rows = await asyncio.to_thread(doc_repo.list_blocks, workspace_id, document_id)
         existing_chunk_rows = await asyncio.to_thread(doc_repo.list_chunks, workspace_id, document_id) if existing_block_rows else []
 
@@ -178,6 +190,7 @@ async def run_document_pipeline(
                 status="triaging",
                 progress=10,
                 stage="stage_a_triage",
+                clear_error=True,
             )
 
             raw_bytes = await asyncio.to_thread(
@@ -198,14 +211,53 @@ async def run_document_pipeline(
                 stage="stage_b_unified_extraction",
             )
 
+            last_progress_emit = 0.0
+            last_emitted_pages = -1
+
+            async def _on_page_progress(done_pages: int, total_pages: int) -> None:
+                nonlocal last_progress_emit, last_emitted_pages
+                pct = 25 + int(20 * (done_pages / max(1, total_pages)))
+                _LIVE_DOC_PROGRESS[document_id] = {
+                    "processing_status": "extracting",
+                    "current_stage": "stage_b_unified_extraction",
+                    "progress_percent": pct,
+                    "processed_pages": done_pages,
+                    "page_count": total_pages if total_pages > 0 else None,
+                }
+                now = time.monotonic()
+                is_first = last_emitted_pages < 0
+                is_last = total_pages > 0 and done_pages >= total_pages
+                if not is_first and not is_last and (now - last_progress_emit) < 1.5:
+                    return
+                if done_pages == last_emitted_pages and not is_first:
+                    return
+                last_progress_emit = now
+                last_emitted_pages = done_pages
+                await asyncio.to_thread(
+                    _update_doc_progress_safe,
+                    user_client,
+                    storage_client,
+                    workspace_id,
+                    document_id,
+                    status="extracting",
+                    progress=pct,
+                    stage="stage_b_unified_extraction",
+                    processed_pages=done_pages,
+                    page_count=total_pages if total_pages > 0 else None,
+                )
+
             with tempfile.TemporaryDirectory(prefix="saransh_proc_") as tmp_dir:
                 doc_path = Path(tmp_dir) / Path(filename).name
                 doc_path.write_bytes(raw_bytes)
-                agg = await process_document(
-                    file_path=doc_path,
-                    document_id=UUID(document_id),
-                    filename=filename,
-                )
+                try:
+                    agg = await process_document(
+                        file_path=doc_path,
+                        document_id=UUID(document_id),
+                        filename=filename,
+                        on_page_progress=_on_page_progress,
+                    )
+                finally:
+                    _LIVE_DOC_PROGRESS.pop(document_id, None)
 
             blocks = agg.blocks
             failed_regions = agg.failed_blocks
@@ -270,7 +322,17 @@ async def run_document_pipeline(
                 user_id=user_id,
             )
             if not persist_res.ok:
-                raise RuntimeError("Failed to persist extracted blocks or chunks.")
+                first_err = (
+                    persist_res.failed_block_batches[0].error
+                    if persist_res.failed_block_batches
+                    else (
+                        persist_res.failed_chunk_batches[0].error
+                        if persist_res.failed_chunk_batches
+                        else "unknown persistence error"
+                    )
+                )
+                stage_name = "blocks" if persist_res.failed_block_batches else "chunks"
+                raise RuntimeError(f"Failed to persist extracted {stage_name}: {first_err}")
             blocks_persisted_count = persist_res.blocks_persisted
             chunks_persisted_count = persist_res.chunks_persisted
 
@@ -286,6 +348,7 @@ async def run_document_pipeline(
             processed_pages=processed_pages_val,
             page_count=page_count_val,
             failed_regions_count=failed_regions,
+            clear_error=True,
         )
 
         emb_count, emb_failures = await asyncio.to_thread(
@@ -307,38 +370,80 @@ async def run_document_pipeline(
         )
         if remaining_unindexed:
             raise RuntimeError("Vector indexing incomplete: unindexed chunks remain.")
+        invalidate_workspace_search_cache(workspace_id)
 
         facts_count = 0
         contradictions_count = 0
         if run_intelligence:
             await asyncio.to_thread(
-                _update_doc_progress,
+                _update_doc_progress_safe,
                 user_client,
+                storage_client,
                 workspace_id,
                 document_id,
                 status="analyzing",
                 progress=80,
                 stage="path_b_facts_and_contradictions",
             )
-            ev_repo = EvidenceRepository(user_client)
-            fact_rep = await extract_facts_from_blocks(
-                workspace_id=workspace_id,
-                document_id=document_id,
-                blocks=blocks,
-                evidence_repo=ev_repo,
-                user_id=user_id,
-            )
+            ev_repo = EvidenceRepository(storage_client)
+            last_fact_db_emit = 0.0
+            last_fact_batch_seen = -1
+
+            async def _on_fact_progress(done_batches: int, total_batches: int, facts_found: int) -> None:
+                nonlocal last_fact_db_emit, last_fact_batch_seen
+                pct = 80 + int(15 * (done_batches / max(1, total_batches)))
+                _LIVE_DOC_PROGRESS[document_id] = {
+                    "processing_status": "analyzing",
+                    "current_stage": "path_b_facts_and_contradictions",
+                    "progress_percent": pct,
+                    "processed_pages": processed_pages_val,
+                    "page_count": page_count_val,
+                    "analysis_completed_batches": done_batches,
+                    "analysis_total_batches": total_batches,
+                    "facts_extracted": facts_found,
+                }
+                now = time.monotonic()
+                is_first = last_fact_batch_seen < 0
+                is_last = total_batches > 0 and done_batches >= total_batches
+                if not is_first and not is_last and (now - last_fact_db_emit) < 3.0:
+                    return
+                last_fact_db_emit = now
+                last_fact_batch_seen = done_batches
+                await asyncio.to_thread(
+                    _update_doc_progress_safe,
+                    user_client,
+                    storage_client,
+                    workspace_id,
+                    document_id,
+                    status="analyzing",
+                    progress=pct,
+                    stage="path_b_facts_and_contradictions",
+                )
+
+            try:
+                fact_rep = await extract_facts_from_blocks(
+                    workspace_id=workspace_id,
+                    document_id=document_id,
+                    blocks=blocks,
+                    evidence_repo=ev_repo,
+                    user_id=user_id,
+                    max_concurrency=settings.llm_max_concurrency,
+                    on_batch_progress=_on_fact_progress,
+                )
+            finally:
+                _LIVE_DOC_PROGRESS.pop(document_id, None)
             facts_count = fact_rep.facts_persisted
 
             # Run contradiction detection across all workspace facts
             if run_contradictions:
                 await asyncio.to_thread(
-                    _update_doc_progress,
+                    _update_doc_progress_safe,
                     user_client,
+                    storage_client,
                     workspace_id,
                     document_id,
                     status="analyzing",
-                    progress=90,
+                    progress=96,
                     stage="path_b_contradiction_detection",
                 )
                 async with _get_ws_lock(workspace_id):

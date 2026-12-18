@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from backend.auth import AuthenticatedUser, get_current_user
 from backend.database.supabase_client import SupabaseClientError, get_user_client
+from backend.services.processing.orchestrator import get_live_document_progress
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["progress"])
 
@@ -26,6 +27,9 @@ class DocumentProgressItem(BaseModel):
     failed_regions_count: int = 0
     error_message: str | None = None
     ingestion_duration_ms: int | None = None
+    analysis_completed_batches: int | None = None
+    analysis_total_batches: int | None = None
+    facts_extracted: int | None = None
     updated_at: datetime
 
 
@@ -78,22 +82,46 @@ def _fetch_workspace_progress(user: AuthenticatedUser, workspace_id: UUID) -> Wo
         or []
     )
 
-    items = [
-        DocumentProgressItem(
-            document_id=r["id"],
-            filename=r["filename"],
-            processing_status=r["processing_status"],
-            progress_percent=int(r.get("progress_percent") or 0),
-            current_stage=r.get("current_stage"),
-            processed_pages=int(r.get("processed_pages") or 0),
-            page_count=r.get("page_count"),
-            failed_regions_count=int(r.get("failed_regions_count") or 0),
-            error_message=r.get("error_message"),
-            ingestion_duration_ms=r.get("ingestion_duration_ms"),
-            updated_at=r["updated_at"],
+    items: list[DocumentProgressItem] = []
+    for r in rows:
+        doc_status = r["processing_status"]
+        pct = int(r.get("progress_percent") or 0)
+        stage = r.get("current_stage")
+        done_pages = int(r.get("processed_pages") or 0)
+        page_count = r.get("page_count")
+        analysis_done = None
+        analysis_total = None
+        facts_extracted = None
+        if doc_status in _ACTIVE_STATES:
+            live = get_live_document_progress(str(r["id"]))
+            if live is not None:
+                done_pages = max(done_pages, int(live.get("processed_pages") or 0))
+                if live.get("page_count") is not None:
+                    page_count = live["page_count"]
+                pct = max(pct, int(live.get("progress_percent") or 0))
+                if live.get("current_stage"):
+                    stage = live["current_stage"]
+                analysis_done = live.get("analysis_completed_batches")
+                analysis_total = live.get("analysis_total_batches")
+                facts_extracted = live.get("facts_extracted")
+        items.append(
+            DocumentProgressItem(
+                document_id=r["id"],
+                filename=r["filename"],
+                processing_status=doc_status,
+                progress_percent=pct,
+                current_stage=stage,
+                processed_pages=done_pages,
+                page_count=page_count,
+                failed_regions_count=int(r.get("failed_regions_count") or 0),
+                error_message=r.get("error_message"),
+                ingestion_duration_ms=r.get("ingestion_duration_ms"),
+                analysis_completed_batches=analysis_done,
+                analysis_total_batches=analysis_total,
+                facts_extracted=facts_extracted,
+                updated_at=r["updated_at"],
+            )
         )
-        for r in rows
-    ]
 
     total = len(items)
     completed = sum(1 for i in items if i.processing_status == "completed")

@@ -55,6 +55,14 @@ class StructuredBlock(BaseModel):
         description="1-based inclusive spreadsheet row range [start_row, end_row]; null for PDFs.",
     )
 
+    @field_validator("filename", "block_id", "content", "sheet_name", mode="before")
+    @classmethod
+    def _sanitize_utf8_text(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        cleaned = value.replace("\x00", "")
+        return cleaned.encode("utf-8", errors="replace").decode("utf-8")
+
     @field_serializer("document_id")
     def _serialize_document_id(self, value: UUID) -> str:
         return str(value)

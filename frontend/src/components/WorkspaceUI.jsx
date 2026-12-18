@@ -1,16 +1,26 @@
-import { ArrowUpRight, FileText } from 'lucide-react'
+import { ArrowUpRight, FileText, Loader2 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { liveStatus } from '../services/liveWorkspaces'
 import { statusLabels, workspaceService } from '../services/workspaces'
 
-export function Notice({ children, tone = 'info' }) {
-  return <div className={'ws-notice ' + tone} role={tone === 'error' ? 'alert' : 'status'}>{children}</div>
+export function Spinner({ size = 16 }) {
+  return <Loader2 size={size} className="ws-spinner" aria-hidden="true" />
+}
+
+export function Notice({ children, tone = 'info', loading = false }) {
+  return <div className={'ws-notice ' + tone + (loading ? ' loading' : '')} role={tone === 'error' ? 'alert' : 'status'}>
+    {loading && <Spinner size={16} />}
+    <span>{children}</span>
+  </div>
 }
 
 export function StatusBadge({ workspace }) {
   const status = workspace.scenario ? workspaceService.progress(workspace).status : liveStatus(workspace.progress)
   if (!status) return null
-  return <span className={'ws-status ' + status}>{statusLabels[status]}</span>
+  return <span className={'ws-status ' + status}>
+    {status === 'processing' && <Spinner size={13} />}
+    {statusLabels[status]}
+  </span>
 }
 
 export function CitationLink({ workspaceId, source, label }) {

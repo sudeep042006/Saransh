@@ -37,20 +37,28 @@ class PersistenceBatchResult(BaseModel):
     ok: bool = True
 
 
+def _sanitize_pg_text(value: str | None) -> str | None:
+    """Remove PostgreSQL-incompatible NUL bytes and lone surrogates from text."""
+    if value is None:
+        return None
+    cleaned = value.replace("\x00", "")
+    return cleaned.encode("utf-8", errors="replace").decode("utf-8")
+
+
 def _block_to_db_row(workspace_id: str, block: StructuredBlock) -> dict:
     return {
         "workspace_id": workspace_id,
         "document_id": str(block.document_id),
-        "filename": block.filename,
+        "filename": _sanitize_pg_text(block.filename),
         "page": block.page,
         "block_id": block.block_id,
         "type": block.type,
-        "content": block.content,
+        "content": _sanitize_pg_text(block.content) or "",
         "bbox": block.bbox,
         "reading_order": block.reading_order,
         "extraction_method": block.extraction_method,
         "confidence": block.confidence,
-        "sheet_name": block.sheet_name,
+        "sheet_name": _sanitize_pg_text(block.sheet_name),
         "row_range": block.row_range,
     }
 
@@ -150,6 +158,60 @@ class DocumentRepository:
         if not doc_rows:
             raise RepositoryError("Document not found in workspace or access denied.")
 
+    def _upsert_batch_resilient(
+        self,
+        table_name: str,
+        batch: list[dict],
+        on_conflict: str,
+        *,
+        batch_index: int,
+        start_index: int,
+        min_split_size: int = 10,
+    ) -> tuple[int, list[BatchFailure]]:
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                self._client.table(table_name).upsert(
+                    batch,
+                    on_conflict=on_conflict,
+                ).execute()
+                return len(batch), []
+            except Exception as exc:
+                last_exc = exc
+                if self._is_transient_error(exc) and attempt == 0:
+                    time.sleep(0.5)
+                    continue
+                break
+
+        if last_exc is not None and self._is_transient_error(last_exc) and len(batch) > min_split_size:
+            mid = len(batch) // 2
+            left_ok, left_fail = self._upsert_batch_resilient(
+                table_name,
+                batch[:mid],
+                on_conflict,
+                batch_index=batch_index,
+                start_index=start_index,
+                min_split_size=min_split_size,
+            )
+            right_ok, right_fail = self._upsert_batch_resilient(
+                table_name,
+                batch[mid:],
+                on_conflict,
+                batch_index=batch_index,
+                start_index=start_index + mid,
+                min_split_size=min_split_size,
+            )
+            return left_ok + right_ok, left_fail + right_fail
+
+        return 0, [
+            BatchFailure(
+                batch_index=batch_index,
+                start_index=start_index,
+                end_index=start_index + len(batch),
+                error=str(last_exc) or (last_exc.__class__.__name__ if last_exc else "Unknown upsert error"),
+            )
+        ]
+
     def _upsert_in_batches(
         self,
         table_name: str,
@@ -162,21 +224,15 @@ class DocumentRepository:
         for batch_idx, start in enumerate(range(0, len(rows), self.batch_size)):
             end = min(len(rows), start + self.batch_size)
             batch = rows[start:end]
-            try:
-                self._client.table(table_name).upsert(
-                    batch,
-                    on_conflict=on_conflict,
-                ).execute()
-                persisted += len(batch)
-            except Exception as exc:
-                failures.append(
-                    BatchFailure(
-                        batch_index=batch_idx,
-                        start_index=start,
-                        end_index=end,
-                        error=str(exc) or exc.__class__.__name__,
-                    )
-                )
+            ok_count, batch_failures = self._upsert_batch_resilient(
+                table_name,
+                batch,
+                on_conflict,
+                batch_index=batch_idx,
+                start_index=start,
+            )
+            persisted += ok_count
+            failures.extend(batch_failures)
 
         return persisted, failures
 
@@ -230,7 +286,11 @@ class DocumentRepository:
                     f"Chunk '{chunk.chunk_id}' belongs to document '{chunk.document_id}', "
                     f"expected '{doc_str}'."
                 )
-            rows.append(chunk.to_db_row(ws_str))
+            row = chunk.to_db_row(ws_str)
+            for key in ("content", "section_title", "filename", "sheet_name"):
+                if key in row and isinstance(row[key], str):
+                    row[key] = _sanitize_pg_text(row[key])
+            rows.append(row)
 
         return self._upsert_in_batches("document_chunks", rows, on_conflict="document_id,chunk_index")
 

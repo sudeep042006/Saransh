@@ -23,7 +23,7 @@ function LocalPreview({ document, citation }) {
 
   return <div className={'ws-stack ws-preview' + (format === 'pdf' ? ' ws-preview-pdf' : '')}>
     <a className="ws-download" ref={download} download={name}><Download size={17} /> Download original</a>
-    {format === 'pdf' ? <Suspense fallback={<Notice>Loading PDF viewer…</Notice>}><PDFViewer file={file} citation={citation} /></Suspense>
+    {format === 'pdf' ? <Suspense fallback={<Notice loading>Loading PDF viewer…</Notice>}><PDFViewer file={file} citation={citation} /></Suspense>
       : ['jpg', 'jpeg', 'png'].includes(format) ? <img ref={image} className="ws-image-preview" alt={'Preview of ' + name} />
         : <Spreadsheet document={document} citation={citation} />}
   </div>
@@ -59,7 +59,7 @@ export default function EvidencePanel() {
         <div className="ws-document-list" tabIndex={0} role="region" aria-label="Workspace documents">{workspace.documents.map((item) => <button className="ws-file-link" aria-pressed={item.id === document?.id} key={item.id} onClick={() => setParams({ document: item.id })}>
           <FileText aria-hidden="true" /><span>{item.name}<small>{(item.format || 'file').toUpperCase()} · {fileSize(item.size)}</small></span>
         </button>)}</div>
-        {!workspace.scenario && (saving ? <Notice>Saving documents…</Notice> : <DocumentUploader compact onFiles={add} />)}
+        {!workspace.scenario && (saving ? <Notice loading>Saving documents…</Notice> : <DocumentUploader compact onFiles={add} />)}
         {error && <Notice tone="error">{error}</Notice>}
       </div>
       <div className="ws-card ws-reader"><ErrorBoundary title="Document preview failed">{document ? live ? <LivePreview key={document.id + ':' + location.key} api={live.api} workspaceId={workspace.id} document={document} citation={citation} /> : <LocalPreview key={document.id + ':' + (citation?.id ?? '')} document={document} citation={citation} /> : <Notice>{selected ? 'This source is unavailable.' : 'Add a document to open a preview.'}</Notice>}</ErrorBoundary></div>

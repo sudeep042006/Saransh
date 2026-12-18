@@ -52,16 +52,16 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=30.0, validation_alias="LLM_TIMEOUT_SECONDS")
 
     # Performance & Concurrency Settings (2 vCPU / 4 GiB RAM defaults)
-    embedding_batch_size: int = Field(default=16, validation_alias="EMBEDDING_BATCH_SIZE")
+    embedding_batch_size: int = Field(default=32, validation_alias="EMBEDDING_BATCH_SIZE")
     db_write_batch_size: int = Field(default=150, validation_alias="DB_WRITE_BATCH_SIZE")
     vector_write_batch_size: int = Field(default=25, validation_alias="VECTOR_WRITE_BATCH_SIZE")
-    fact_batch_size: int = Field(default=8, validation_alias="FACT_BATCH_SIZE")
-    fact_max_batch_chars: int = Field(default=6000, validation_alias="FACT_MAX_BATCH_CHARS")
+    fact_batch_size: int = Field(default=20, validation_alias="FACT_BATCH_SIZE")
+    fact_max_batch_chars: int = Field(default=15000, validation_alias="FACT_MAX_BATCH_CHARS")
     document_concurrency: int = Field(default=2, validation_alias="DOCUMENT_CONCURRENCY")
     ocr_concurrency: int = Field(default=2, validation_alias="OCR_CONCURRENCY")
-    llm_max_concurrency: int = Field(default=4, validation_alias="LLM_MAX_CONCURRENCY")
+    llm_max_concurrency: int = Field(default=8, validation_alias="LLM_MAX_CONCURRENCY")
     summary_single_pass_max_chars: int = Field(
-        default=80000, validation_alias="SUMMARY_SINGLE_PASS_MAX_CHARS"
+        default=240000, validation_alias="SUMMARY_SINGLE_PASS_MAX_CHARS"
     )
 
     @property

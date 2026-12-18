@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -18,6 +20,37 @@ DEFAULT_CANDIDATE_LIMIT = 20
 DEFAULT_TOP_K = 10
 DEFAULT_RRF_K = 60
 DEFAULT_TIMEOUT_SECONDS = 5.0
+_QUERY_VEC_CACHE_MAX = 512
+_SEARCH_CACHE_MAX = 256
+_SEARCH_CACHE_TTL_SECONDS = 45.0
+
+_CACHE_LOCK = threading.Lock()
+_QUERY_VEC_CACHE: OrderedDict[str, list[float]] = OrderedDict()
+_SEARCH_RESULT_CACHE: OrderedDict[tuple[Any, ...], tuple[float, HybridSearchResponse]] = OrderedDict()
+
+
+def invalidate_workspace_search_cache(workspace_id: str | UUID) -> None:
+    """Evict cached hybrid search responses for a workspace after document updates."""
+    ws_str = str(UUID(str(workspace_id)))
+    with _CACHE_LOCK:
+        stale_keys = [key for key in _SEARCH_RESULT_CACHE if len(key) > 1 and key[1] == ws_str]
+        for key in stale_keys:
+            _SEARCH_RESULT_CACHE.pop(key, None)
+
+
+def _get_cached_query_embedding(engine: EmbeddingEngine, clean_query: str) -> list[float]:
+    with _CACHE_LOCK:
+        cached = _QUERY_VEC_CACHE.get(clean_query)
+        if cached is not None:
+            _QUERY_VEC_CACHE.move_to_end(clean_query)
+            return cached
+    vec = engine.embed_query(clean_query)
+    with _CACHE_LOCK:
+        _QUERY_VEC_CACHE[clean_query] = vec
+        _QUERY_VEC_CACHE.move_to_end(clean_query)
+        while len(_QUERY_VEC_CACHE) > _QUERY_VEC_CACHE_MAX:
+            _QUERY_VEC_CACHE.popitem(last=False)
+    return vec
 
 
 class HybridSearchAuthError(PermissionError):
@@ -197,6 +230,30 @@ async def hybrid_search(
     ws_str = str(UUID(str(workspace_id)))
     doc_strs = [str(UUID(str(d))) for d in document_ids] if document_ids else None
     clean_query = query.strip()
+
+    cache_key: tuple[Any, ...] | None = None
+    if user is not None and client is None:
+        cache_key = (
+            str(user.user_id),
+            ws_str,
+            tuple(sorted(doc_strs)) if doc_strs else None,
+            clean_query,
+            candidate_limit,
+            top_k,
+            rrf_k,
+        )
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            hit = _SEARCH_RESULT_CACHE.get(cache_key)
+            if hit is not None:
+                expires_at, cached_resp = hit
+                if now < expires_at:
+                    _SEARCH_RESULT_CACHE.move_to_end(cache_key)
+                    return cached_resp.model_copy(
+                        update={"total_latency_ms": 0.1, "semantic_latency_ms": 0.0, "keyword_latency_ms": 0.0}
+                    )
+                _SEARCH_RESULT_CACHE.pop(cache_key, None)
+
     engine = embedding_engine or get_embedding_engine()
 
     total_start = time.perf_counter()
@@ -206,7 +263,7 @@ async def hybrid_search(
 
     def _run_semantic_sync() -> tuple[list[dict[str, Any]], float]:
         t0 = time.perf_counter()
-        q_vec = engine.embed_query(clean_query)
+        q_vec = _get_cached_query_embedding(engine, clean_query)
         c = _get_branch_client()
         res = c.rpc(
             "search_chunks_semantic",
@@ -255,7 +312,7 @@ async def hybrid_search(
     fused = fuse_rrf(sem_rows, kw_rows, top_k=top_k, rrf_k=rrf_k)
     total_lat = round((time.perf_counter() - total_start) * 1000, 2)
 
-    return HybridSearchResponse(
+    resp = HybridSearchResponse(
         workspace_id=ws_str,
         query=clean_query,
         results=fused,
@@ -268,3 +325,10 @@ async def hybrid_search(
         keyword_latency_ms=kw_lat,
         total_latency_ms=total_lat,
     )
+    if cache_key is not None and not resp.partial:
+        with _CACHE_LOCK:
+            _SEARCH_RESULT_CACHE[cache_key] = (time.monotonic() + _SEARCH_CACHE_TTL_SECONDS, resp)
+            _SEARCH_RESULT_CACHE.move_to_end(cache_key)
+            while len(_SEARCH_RESULT_CACHE) > _SEARCH_CACHE_MAX:
+                _SEARCH_RESULT_CACHE.popitem(last=False)
+    return resp

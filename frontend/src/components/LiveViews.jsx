@@ -4,7 +4,7 @@ import ErrorBoundary from './ErrorBoundary'
 import { useAuth } from '../context/useAuth'
 import { readChatHistory, writeChatHistory } from '../services/chatHistory'
 import { Link, useOutletContext } from 'react-router-dom'
-import { CitationLink, Notice } from './WorkspaceUI'
+import { CitationLink, Notice, Spinner } from './WorkspaceUI'
 import { sourceRecord, statusText } from '../services/liveWorkspaces'
 import LiveProcessing from './LiveProcessing'
 
@@ -111,37 +111,22 @@ function RelationshipSummary({ summary, workspace }) {
 }
 
 function LiveSummary({ workspace, live }) {
-  const [busy, setBusy] = useState(false)
-  const [elapsed, setElapsed] = useState(0)
-  const [error, setError] = useState('')
-  const { summary } = live
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const { summary, summaryBusy: busy, summaryStartedAt, summaryError: error, generateSummary } = live
   const ready = Boolean(workspace.progress?.completed) && !workspace.progress?.processing
+  const elapsed = busy && summaryStartedAt ? Math.max(0, Math.floor((nowMs - summaryStartedAt) / 1000)) : 0
 
   useEffect(() => {
     if (!busy) return
-    const started = Date.now()
-    const id = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 500)
+    const id = setInterval(() => setNowMs(Date.now()), 500)
     return () => clearInterval(id)
   }, [busy])
-
-  async function generate() {
-    setError('')
-    setElapsed(0)
-    setBusy(true)
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 90000)
-    try { live.setSummary(await live.api.summary(workspace.id, controller.signal)) }
-    catch (failure) {
-      setError(failure.name === 'AbortError' ? 'Summary generation timed out. Please try again.' : failure.message)
-    }
-    finally { clearTimeout(timer); setBusy(false) }
-  }
 
   return <div className="ws-split">
     <section className="ws-card ws-stack">
       <div className="ws-page-heading">
         <h2>Analysis summary</h2>
-        <button className="button button-primary" disabled={!ready || busy} onClick={generate}>
+        <button className="button button-primary" disabled={!ready || busy} onClick={generateSummary}>
           {busy ? <><Loader2 size={16} className="ws-spinner" aria-hidden="true" /> Generating…</> : summary ? 'Regenerate Summary' : 'Generate Summary'}
         </button>
       </div>
@@ -180,7 +165,7 @@ function Ledger({ kind, workspace, api }) {
   const current = state?.offset === offset && state.attempt === attempt ? state : null
   return <section className="ws-card ws-stack">
     <h2>{contradictions ? 'Contradiction review' : 'Evidence ledger'}</h2>
-    {!current && <Notice>Loading results…</Notice>}
+    {!current && <Notice loading>Loading results…</Notice>}
     {current?.error && <Notice tone="error">{current.error} <button className="button button-outline" onClick={() => setAttempt(attempt + 1)}>Retry</button></Notice>}
     {current?.page && <>
       {!current.page.items.length && <Notice>{contradictions ? 'No contradictions were returned.' : 'No evidence facts were returned.'}</Notice>}
@@ -222,7 +207,7 @@ function Contradiction({ item, api, workspaceId }) {
     <span className="ws-status severity-medium">{statusText(item.classification)}</span>
     <h3>{item.metric || item.entity || 'Detected discrepancy'}</h3><p>{item.discrepancy_summary}</p>{item.context_notes && <p>{item.context_notes}</p>}
     {pair ? <div className="ws-compare">{pair.map((fact, index) => <section key={index}><h3>Source {index === 0 ? 'A' : 'B'}</h3>{fact ? <><p><mark>{fact.supporting_excerpt}</mark></p><Sources workspaceId={workspaceId} sources={[sourceRecord(fact)]} /></> : <p>Source evidence unavailable.</p>}</section>)}</div>
-      : <div><button className="button button-outline" disabled={busy} onClick={showEvidence}>{busy ? 'Loading Sources…' : 'Compare Sources'}</button></div>}
+      : <div><button className="button button-outline" disabled={busy} onClick={showEvidence}>{busy ? <><Spinner size={15} /> Loading Sources…</> : 'Compare Sources'}</button></div>}
     {error && <Notice tone="error">{error}</Notice>}
   </article>
 }
@@ -275,7 +260,7 @@ function LiveChat({ workspace, api }) {
       <p className="ws-muted">Chat history is saved in this browser for your account.</p>
       {starredOnly && !results.some((result) => result.starred) && <Notice>No starred chats yet.</Notice>}
       {!ready && <Notice>Finish processing a document to use search or Q&amp;A.</Notice>}
-      {busy && <Notice>{busy === 'ask' ? 'Generating a cited answer…' : 'Searching documents…'}</Notice>}
+      {busy && <Notice loading>{busy === 'ask' ? 'Generating a cited answer…' : 'Searching documents…'}</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       {results.filter((result) => !starredOnly || result.starred).map((result) => <div className="ws-answer" key={result.id} aria-live="polite">
         <div className="ws-page-heading"><p className="ws-question">{result.response.query}</p>
@@ -294,7 +279,7 @@ function LiveChat({ workspace, api }) {
       </div>)}
       <form className="ws-stack" onSubmit={submit}>
         <label className="ws-field">Question or search query<input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={2000} disabled={!ready || Boolean(busy)} /></label>
-        <div className="ws-actions"><button className="button button-primary" value="ask" disabled={!ready || Boolean(busy) || !query.trim()}>Ask Question</button><button className="button button-outline" value="search" disabled={!ready || Boolean(busy) || !query.trim()}>Search Sources</button></div>
+        <div className="ws-actions"><button className="button button-primary" value="ask" disabled={!ready || Boolean(busy) || !query.trim()}>{busy === 'ask' ? <><Spinner size={16} /> Asking…</> : 'Ask Question'}</button><button className="button button-outline" value="search" disabled={!ready || Boolean(busy) || !query.trim()}>{busy === 'search' ? <><Spinner size={16} /> Searching…</> : 'Search Sources'}</button></div>
       </form>
     </section>
     <fieldset className="ws-card ws-stack"><legend>Document filter</legend><p>Leave unchecked to include all completed documents.</p>{documents.map((item) => <label key={item.id}><input type="checkbox" checked={selected.includes(item.id)} disabled={Boolean(busy)} onChange={(event) => setSelected(event.target.checked ? [...selected, item.id] : selected.filter((id) => id !== item.id))} /> {item.name}</label>)}</fieldset>

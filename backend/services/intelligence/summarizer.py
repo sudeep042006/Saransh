@@ -848,7 +848,7 @@ async def summarize_workspace(
     tree_reduce_fanout: int = 6,
     max_concurrency: int = 4,
     timeout_seconds: float = 45.0,
-    overall_deadline_seconds: float = 65.0,
+    overall_deadline_seconds: float = 110.0,
     use_cache: bool = True,
     comprehensive: bool = False,
 ) -> WorkspaceSummaryResponse:

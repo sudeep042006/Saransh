@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import re
 from pathlib import Path
+from typing import Awaitable, Callable
 from uuid import UUID
 
 import pymupdf
@@ -186,6 +187,7 @@ async def process_pdf(
     ocr_client: OCRClient | None = None,
     dpi: int = DEFAULT_OCR_DPI,
     ocr_concurrency: int | None = None,
+    on_page_progress: Callable[[int, int], Awaitable[None] | None] | None = None,
 ) -> list[StructuredBlock]:
     """Process a PDF using triage, native extraction, and bounded parallel OCR."""
     path = Path(pdf_path)
@@ -194,6 +196,18 @@ async def process_pdf(
     max_ocr = max(1, settings.ocr_concurrency if ocr_concurrency is None else ocr_concurrency)
 
     triage_results: list[PageTriageResult] = classify_pdf(path)
+    total_pages = len(triage_results)
+    completed_pages = 0
+
+    async def _emit_progress() -> None:
+        if on_page_progress is None:
+            return
+        res = on_page_progress(completed_pages, total_pages)
+        if asyncio.iscoroutine(res):
+            await res
+
+    await _emit_progress()
+
     page_blocks_map: dict[int, list[StructuredBlock]] = {}
     ocr_tasks: list[tuple[int, bytes, int, int, float, float, list[StructuredBlock]]] = []
 
@@ -203,10 +217,13 @@ async def process_pdf(
         if document.needs_pass:
             raise PDFTriageError(f"PDF is password-protected: '{path}'")
 
-        for triage in triage_results:
+        for idx, triage in enumerate(triage_results):
             page_number = triage.page_number
 
             if triage.status == "blank":
+                completed_pages += 1
+                await _emit_progress()
+                await asyncio.sleep(0)
                 continue
 
             if triage.status == "failed":
@@ -226,6 +243,9 @@ async def process_pdf(
                         row_range=None,
                     )
                 ]
+                completed_pages += 1
+                await _emit_progress()
+                await asyncio.sleep(0)
                 continue
 
             page = document.load_page(page_number - 1)
@@ -256,6 +276,12 @@ async def process_pdf(
                         native_blocks,
                     )
                 )
+            else:
+                completed_pages += 1
+                await _emit_progress()
+                await asyncio.sleep(0)
+
+    await _emit_progress()
 
     if ocr_tasks:
         sem = asyncio.Semaphore(max_ocr)
@@ -269,6 +295,7 @@ async def process_pdf(
             page_h: float,
             native_blocks: list[StructuredBlock],
         ) -> tuple[int, list[StructuredBlock]]:
+            nonlocal completed_pages
             pointer_id = f"{document_id}_p{page_number}_ocr"
             async with sem:
                 ocr_result = await client.recognize_image(
@@ -288,11 +315,15 @@ async def process_pdf(
                 existing_native_blocks=native_blocks,
                 starting_reading_order=len(native_blocks),
             )
+            completed_pages += 1
+            await _emit_progress()
             return page_number, ocr_blocks
 
         ocr_outputs = await asyncio.gather(*(_run_ocr(*t) for t in ocr_tasks))
         for page_number, ocr_blocks in ocr_outputs:
             page_blocks_map.setdefault(page_number, []).extend(ocr_blocks)
+
+    await _emit_progress()
 
     all_blocks: list[StructuredBlock] = []
     for triage in triage_results:
@@ -313,6 +344,7 @@ async def process_document(
     ocr_client: OCRClient | None = None,
     dpi: int = DEFAULT_OCR_DPI,
     max_rows_per_block: int = DEFAULT_MAX_ROWS_PER_BLOCK,
+    on_page_progress: Callable[[int, int], Awaitable[None] | None] | None = None,
 ) -> AggregationResult:
     """Unified extraction entry point routing PDF, XLSX, and CSV to verified parsers."""
     path = Path(file_path)
@@ -326,6 +358,7 @@ async def process_document(
             filename=source_filename,
             ocr_client=ocr_client,
             dpi=dpi,
+            on_page_progress=on_page_progress,
         )
     elif ext == ".xlsx":
         blocks = extract_xlsx_blocks(

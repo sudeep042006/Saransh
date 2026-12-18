@@ -70,11 +70,11 @@ export default function LivePreview({ api, workspaceId, document, citation }) {
   }
 
   if (error) return <Notice tone="error">{error} <button className="button button-outline" onClick={retry}>Retry Preview</button></Notice>
-  if (!preview) return <Notice>Loading signed preview…</Notice>
+  if (!preview) return <Notice loading>Loading signed preview…</Notice>
   return <div className={'ws-stack ws-preview' + (document.format === 'pdf' ? ' ws-preview-pdf' : '')}>
     <a className="ws-download" href={preview.url} download={document.name} rel="noreferrer" onClick={download}><Download size={17} /> Download original</a>
     <ErrorBoundary title="Preview failed" onReset={retry}>
-      {document.format === 'pdf' ? <Suspense fallback={<Notice>Loading PDF viewer…</Notice>}><PDFViewer file={preview.url} citation={citation} onPreviewError={recover} /></Suspense>
+      {document.format === 'pdf' ? <Suspense fallback={<Notice loading>Loading PDF viewer…</Notice>}><PDFViewer file={preview.url} citation={citation} onPreviewError={recover} /></Suspense>
         : <Spreadsheet document={{ ...document, file: preview.file }} citation={citation} />}
     </ErrorBoundary>
   </div>

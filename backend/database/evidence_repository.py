@@ -7,6 +7,21 @@ from supabase import Client
 from backend.schemas.evidence import ContradictionRecord, EvidenceFact
 
 
+def _sanitize_pg_value(value):
+    if isinstance(value, str):
+        cleaned = value.replace("\x00", "")
+        return cleaned.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, list):
+        return [_sanitize_pg_value(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _sanitize_pg_value(v) for k, v in value.items()}
+    return value
+
+
+def _sanitize_pg_row(row: dict) -> dict:
+    return {k: _sanitize_pg_value(v) for k, v in row.items()}
+
+
 class EvidenceRepositoryError(RuntimeError):
     """Raised when evidence ownership verification or validation fails."""
 
@@ -99,7 +114,7 @@ class EvidenceRepository:
             if fact.id in seen_ids:
                 continue
             seen_ids.add(fact.id)
-            rows.append(fact.to_db_row())
+            rows.append(_sanitize_pg_row(fact.to_db_row()))
 
         persisted = 0
         errors: list[str] = []
@@ -171,7 +186,7 @@ class EvidenceRepository:
             if pair[0] == pair[1] or pair in seen_pairs:
                 continue
             seen_pairs.add(pair)
-            rows.append(rec.to_db_row())
+            rows.append(_sanitize_pg_row(rec.to_db_row()))
 
         persisted = 0
         errors: list[str] = []

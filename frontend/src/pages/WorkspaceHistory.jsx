@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Folder, LayoutGrid, List, Plus, Search, Star, Trash2 } from 'lucide-react'
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
-import { Notice, StatusBadge } from '../components/WorkspaceUI'
+import { Notice, Spinner, StatusBadge } from '../components/WorkspaceUI'
 
 export default function WorkspaceHistory() {
   const { workspaces, preferences, updatePreferences, openDemo, demo, api, refresh } = useOutletContext()
@@ -36,7 +36,7 @@ export default function WorkspaceHistory() {
     }
   }
   const query = params.get('q') ?? ''
-  if (!workspaces) return <Notice>Loading workspaces…</Notice>
+  if (!workspaces) return <Notice loading>Loading workspaces…</Notice>
 
   const visible = [...workspaces, ...(demo ? [demo] : [])]
     .filter((workspace) => [workspace.name, workspace.context].some((value) => value.toLowerCase().includes(query.trim().toLowerCase())))
@@ -57,7 +57,7 @@ export default function WorkspaceHistory() {
         <span className="ws-muted">{item.scenario ? item.documents.length + ' documents' : ''}</span><StatusBadge workspace={item} />
         <time dateTime={new Date(item.updatedAt).toISOString()}>{new Date(item.updatedAt).toLocaleDateString()}</time>
         {!item.scenario && <button type="button" className="icon-action" aria-pressed={starred.includes(item.id)} aria-label={starred.includes(item.id) ? 'Unstar workspace' : 'Star workspace'} onClick={() => toggleStar(item.id)}><Star aria-hidden="true" /></button>}
-        {!item.scenario && <button type="button" className="icon-action" disabled={deletingId === item.id} aria-label="Delete workspace" title="Delete workspace" onClick={() => deleteItem(item)} style={{ color: '#b3261e' }}><Trash2 aria-hidden="true" /></button>}
+        {!item.scenario && <button type="button" className="icon-action" disabled={deletingId === item.id} aria-label="Delete workspace" title="Delete workspace" onClick={() => deleteItem(item)} style={{ color: '#b3261e' }}>{deletingId === item.id ? <Spinner size={16} /> : <Trash2 aria-hidden="true" />}</button>}
       </li>)}
     </ul> : <Notice>{workspaces.length ? 'No workspaces match your search.' : 'Create a workspace to keep your documents together.'}</Notice>}
     <div className="ws-demo-card ws-card"><div><h2>Explore a demo workspace</h2><p>Open fictional files and sample results.</p></div><button className="button button-outline" onClick={openDemo}>Open Demo</button></div>

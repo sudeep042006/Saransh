@@ -1,3 +1,6 @@
+import asyncio
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -8,8 +11,26 @@ from backend.routes.progress import router as progress_router
 from backend.routes.search import router as search_router
 from backend.routes.summary import router as summary_router
 from backend.routes.workspaces import router as workspaces_router
+from backend.services.retrieval.embeddings import get_embedding_engine
 
-app = FastAPI(title="Saransh")
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    async def _warm_embeddings() -> None:
+        try:
+            await asyncio.to_thread(get_embedding_engine)
+        except Exception:
+            pass
+
+    task = asyncio.create_task(_warm_embeddings())
+    try:
+        yield
+    finally:
+        if not task.done():
+            task.cancel()
+
+
+app = FastAPI(title="Saransh", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from typing import Awaitable, Callable
 from uuid import UUID
 
 from backend.config import settings
@@ -145,6 +146,7 @@ async def extract_facts_from_blocks(
     max_batch_chars: int | None = None,
     max_concurrency: int = 2,
     resume: bool = True,
+    on_batch_progress: Callable[[int, int, int], Awaitable[None] | None] | None = None,
 ) -> FactExtractionReport:
     """Extract, validate, and optionally persist structured facts from all eligible blocks."""
     batch_size = settings.fact_batch_size if batch_size is None else batch_size
@@ -195,22 +197,36 @@ async def extract_facts_from_blocks(
 
     router = llm_router or get_llm_router()
     batches = _partition_batches(eligible, batch_size=batch_size, max_batch_chars=max_batch_chars)
+    total_batches = len(batches)
     sem = asyncio.Semaphore(max_concurrency)
 
     processed_blocks = 0
     failed_blocks = 0
     rejected_facts = 0
     api_requests = 0
+    completed_batches = 0
+    persisted_total = 0
     batch_errors: list[str] = []
     grounded_facts: list[EvidenceFact] = []
     seen_fact_ids: set[str] = set()
+    persist_lock = asyncio.Lock()
+
+    async def _emit_batch_progress() -> None:
+        if on_batch_progress is None:
+            return
+        res = on_batch_progress(completed_batches, total_batches, len(grounded_facts))
+        if asyncio.iscoroutine(res):
+            await res
+
+    await _emit_batch_progress()
 
     async def _process_batch(batch_idx: int, batch: list[StructuredBlock]) -> None:
-        nonlocal processed_blocks, failed_blocks, rejected_facts, api_requests
+        nonlocal processed_blocks, failed_blocks, rejected_facts, api_requests, completed_batches, persisted_total
         block_map = {b.block_id: b for b in batch}
         prompt = _build_batch_prompt(batch)
 
         async with sem:
+            batch_facts: list[EvidenceFact] = []
             try:
                 resp = await router.generate_structured(
                     prompt,
@@ -228,24 +244,33 @@ async def extract_facts_from_blocks(
                     elif grounded.id not in seen_fact_ids:
                         seen_fact_ids.add(grounded.id)
                         grounded_facts.append(grounded)
+                        batch_facts.append(grounded)
+
+                if evidence_repo is not None and batch_facts:
+                    async with persist_lock:
+                        p_count, p_errs = await asyncio.to_thread(
+                            evidence_repo.persist_facts,
+                            ws_str,
+                            doc_str,
+                            batch_facts,
+                            user_id=user_id,
+                        )
+                        persisted_total += p_count
+                        batch_errors.extend(p_errs)
             except LLMAuthError:
                 raise
             except Exception as exc:
                 api_requests += 1
                 failed_blocks += len(batch)
                 batch_errors.append(f"Batch {batch_idx}: {exc}")
+            finally:
+                completed_batches += 1
+                await _emit_batch_progress()
 
     await asyncio.gather(*(_process_batch(i, b) for i, b in enumerate(batches)))
 
-    persisted = 0
-    if evidence_repo is not None and grounded_facts:
-        persisted, persist_errs = evidence_repo.persist_facts(
-            ws_str, doc_str, grounded_facts, user_id=user_id
-        )
-        batch_errors.extend(persist_errs)
-
     complete = failed_blocks == 0 and (
-        evidence_repo is None or persisted == len(grounded_facts)
+        evidence_repo is None or persisted_total == len(grounded_facts)
     )
 
     return FactExtractionReport(
@@ -258,7 +283,7 @@ async def extract_facts_from_blocks(
         failed_blocks=failed_blocks,
         rejected_llm_facts=rejected_facts,
         facts_extracted=len(grounded_facts),
-        facts_persisted=persisted,
+        facts_persisted=persisted_total,
         api_requests=api_requests,
         complete_coverage=complete,
         batch_errors=batch_errors,

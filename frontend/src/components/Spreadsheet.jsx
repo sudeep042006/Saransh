@@ -37,7 +37,7 @@ export default function Spreadsheet({ document, citation }) {
   return <div className="ws-stack">
     {sheets && <label className="ws-field">Sheet<select value={sheet} onChange={(event) => { setError(''); setOffset(null); setSheet(event.target.value) }}>{sheets.map((item) => <option key={item}>{item}</option>)}</select></label>}
     {citation?.sheet && !csv && sheets && !sheets.includes(citation.sheet) && <Notice tone="warning">The cited sheet is missing from this workbook.</Notice>}
-    {error ? <Notice tone="error">{error}</Notice> : !data ? <Notice>Loading spreadsheet…</Notice> : data.rows.length ? <>
+    {error ? <Notice tone="error">{error}</Notice> : !data ? <Notice loading>Loading spreadsheet…</Notice> : data.rows.length ? <>
       <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="Spreadsheet preview"><table className="ws-table"><tbody>{data.rows.map((row, index) => {
         const [number, end] = data.rowRanges?.[index] ?? [start + index, start + index]
         const highlighted = citedRows && end >= citedRows[0] && number <= citedRows[1]

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
-import { Notice, StatusBadge } from '../components/WorkspaceUI'
+import { Notice, Spinner, StatusBadge } from '../components/WorkspaceUI'
 import { workspaceService } from '../services/workspaces'
 import { liveDocument, workspaceRecord } from '../services/liveWorkspaces'
 
@@ -16,6 +16,8 @@ export default function Workspace() {
   }
   return <LiveWorkspace key={id} id={id} api={shell.api} owner={shell.owner} refreshWorkspaces={shell.refresh} />
 }
+
+const activeSummaryJobs = new Map()
 
 function readCachedSummary(storageKey) {
   try {
@@ -42,6 +44,10 @@ function LiveWorkspace({ id, api, owner, refreshWorkspaces }) {
   const [attempt, setAttempt] = useState(0)
   const [progressAttempt, setProgressAttempt] = useState(0)
   const [summaryEntry, setSummaryEntry] = useState(() => readCachedSummary(summaryKey))
+  const [summaryJob, setSummaryJob] = useState(() => {
+    const active = activeSummaryJobs.get(summaryKey)
+    return active ? { busy: true, startedAt: active.startedAt, error: '' } : { busy: false, startedAt: 0, error: '' }
+  })
 
   useEffect(() => {
     const controller = new AbortController()
@@ -65,7 +71,7 @@ function LiveWorkspace({ id, api, owner, refreshWorkspaces }) {
         if (controller.signal.aborted) return
         setProgress(snapshot)
         setProgressError('')
-        timer = setTimeout(poll, snapshot.processing || snapshot.pending ? 2500 : 10000)
+        timer = setTimeout(poll, snapshot.processing || snapshot.pending ? 500 : 10000)
       } catch (failure) {
         if (controller.signal.aborted) return
         setProgressError(failure.message)
@@ -87,13 +93,13 @@ function LiveWorkspace({ id, api, owner, refreshWorkspaces }) {
     }
   }, [staleSummary, summaryKey])
 
-  function setSummary(value) {
+  function setSummary(value, fingerprintOverride) {
     if (!value) {
       setSummaryEntry(null)
       try { sessionStorage.removeItem(summaryKey) } catch { /* Ignore. */ }
       return
     }
-    const entry = { fingerprint: docFingerprint, summary: value }
+    const entry = { fingerprint: fingerprintOverride ?? docFingerprint, summary: value }
     setSummaryEntry(entry)
     try {
       sessionStorage.setItem(summaryKey, JSON.stringify(entry))
@@ -102,14 +108,58 @@ function LiveWorkspace({ id, api, owner, refreshWorkspaces }) {
     }
   }
 
+  async function generateSummary() {
+    if (activeSummaryJobs.has(summaryKey)) return
+    const startedAt = Date.now()
+    const requestFingerprint = docFingerprint
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 125000)
+    const promise = api.summary(id, controller.signal)
+    activeSummaryJobs.set(summaryKey, { startedAt, promise, fingerprint: requestFingerprint })
+    setSummaryJob({ busy: true, startedAt, error: '' })
+    try {
+      const result = await promise
+      setSummary(result, requestFingerprint)
+      setSummaryJob({ busy: false, startedAt: 0, error: '' })
+    } catch (failure) {
+      const msg = failure.name === 'AbortError' ? 'Summary generation timed out. Please try again.' : failure.message
+      setSummaryJob({ busy: false, startedAt: 0, error: msg })
+    } finally {
+      clearTimeout(timer)
+      activeSummaryJobs.delete(summaryKey)
+    }
+  }
+
+  useEffect(() => {
+    const existing = activeSummaryJobs.get(summaryKey)
+    if (!existing) return
+    let cancelled = false
+    existing.promise
+      .then((result) => {
+        if (!cancelled) {
+          const entry = { fingerprint: existing.fingerprint, summary: result }
+          setSummaryEntry(entry)
+          try { sessionStorage.setItem(summaryKey, JSON.stringify(entry)) } catch { /* Ignore. */ }
+          setSummaryJob({ busy: false, startedAt: 0, error: '' })
+        }
+      })
+      .catch((failure) => {
+        if (!cancelled) {
+          const msg = failure.name === 'AbortError' ? 'Summary generation timed out. Please try again.' : failure.message
+          setSummaryJob({ busy: false, startedAt: 0, error: msg })
+        }
+      })
+    return () => { cancelled = true }
+  }, [summaryKey])
+
   const refreshProgress = () => setProgressAttempt((value) => value + 1)
   const reload = () => { setAttempt((value) => value + 1); refreshProgress() }
   if (error) return <Notice tone="error">{error} <button className="button button-outline" onClick={reload}>Retry</button></Notice>
-  if (!data) return <Notice>Loading workspace…</Notice>
+  if (!data) return <Notice loading>Loading workspace…</Notice>
 
   const workspace = { ...data, documents, progress }
   const activeSummary = staleSummary ? null : (summaryEntry?.summary ?? null)
-  return <WorkspaceFrame workspace={workspace} live={{ api, reload, refreshProgress, progressError, summary: activeSummary, setSummary, summaryKey, refreshWorkspaces }} />
+  return <WorkspaceFrame workspace={workspace} live={{ api, reload, refreshProgress, progressError, summary: activeSummary, setSummary, summaryBusy: summaryJob.busy, summaryStartedAt: summaryJob.startedAt, summaryError: summaryJob.error, generateSummary, summaryKey, refreshWorkspaces }} />
 }
 
 function WorkspaceFrame({ workspace, live, save }) {
@@ -150,7 +200,7 @@ function WorkspaceFrame({ workspace, live, save }) {
             onClick={handleDeleteWorkspace}
             style={{ color: '#b3261e', borderColor: '#f2b8b5' }}
           >
-            <Trash2 size={16} aria-hidden="true" /> {deleting ? 'Deleting…' : 'Delete Workspace'}
+            {deleting ? <><Spinner size={16} /> Deleting…</> : <><Trash2 size={16} aria-hidden="true" /> Delete Workspace</>}
           </button>
         )}
       </div>
