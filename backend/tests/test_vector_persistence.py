@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from backend.config import settings
 from backend.database.document_repository import (
     DEFAULT_EMBEDDING_BATCH_SIZE,
     EMBEDDING_DIMENSIONS,
@@ -157,7 +158,7 @@ def test_vector_validation_and_cross_workspace_rejection():
         ],
     )
     repo = DocumentRepository(client)
-    assert repo.embedding_batch_size == DEFAULT_EMBEDDING_BATCH_SIZE == 16
+    assert repo.embedding_batch_size == settings.embedding_batch_size
 
     for bad_call in (
         lambda: repo.persist_chunk_embeddings(ws_id, doc_id, [(c1, [0.1, 0.2])]),
