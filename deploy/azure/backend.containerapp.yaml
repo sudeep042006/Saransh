@@ -45,7 +45,7 @@ properties:
           - name: SUPABASE_STORAGE_BUCKET
             value: "saransh"
           - name: OCR_SERVICE_URL
-            value: "http://ca-saransh-ocr"
+            value: "https://ca-saransh-ocr.purpledesert-db38426d.uaenorth.azurecontainerapps.io"
           - name: CORS_ORIGINS
             value: '["https://<YOUR_SWA_HOST>.azurestaticapps.net"]'
           - name: AZURE_OPENAI_ENDPOINT

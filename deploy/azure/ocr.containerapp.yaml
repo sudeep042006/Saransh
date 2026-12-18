@@ -5,7 +5,7 @@ properties:
   configuration:
     activeRevisionsMode: Single
     ingress:
-      external: false
+      external: true
       targetPort: 8001
       transport: auto
     registries:
