@@ -42,7 +42,7 @@ class _InMemoryBulkRPCClient:
             def execute(self):
                 parent.rpc_calls += 1
                 if parent.fail_on_rpc_call == parent.rpc_calls:
-                    raise ConnectionError("Simulated transient RPC batch failure")
+                    raise RuntimeError("Simulated RPC batch failure")
 
                 ws_id = params["p_workspace_id"]
                 doc_id = params["p_document_id"]

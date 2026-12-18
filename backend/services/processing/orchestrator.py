@@ -150,7 +150,7 @@ async def run_document_pipeline(
                 f"Unsupported document format '{ext or 'unknown'}'. Supported: .pdf, .xlsx, .csv."
             )
 
-        doc_repo = DocumentRepository(storage_client)
+        doc_repo = DocumentRepository(user_client)
         existing_block_rows = await asyncio.to_thread(doc_repo.list_blocks, workspace_id, document_id)
         existing_chunk_rows = await asyncio.to_thread(doc_repo.list_chunks, workspace_id, document_id) if existing_block_rows else []
 

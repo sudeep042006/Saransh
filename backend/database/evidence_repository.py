@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from uuid import UUID
 
 from supabase import Client
@@ -24,6 +25,27 @@ def _sanitize_pg_row(row: dict) -> dict:
 
 class EvidenceRepositoryError(RuntimeError):
     """Raised when evidence ownership verification or validation fails."""
+
+
+def _is_transient_db_error(exc: Exception) -> bool:
+    msg = f"{exc.__class__.__name__} {exc}".lower()
+    return any(
+        marker in msg
+        for marker in (
+            "timeout",
+            "timed out",
+            "57014",
+            "502",
+            "503",
+            "504",
+            "connection",
+            "disconnect",
+            "remoteprotocolerror",
+            "reset",
+            "broken pipe",
+            "eof",
+        )
+    )
 
 
 class EvidenceRepository:
@@ -120,14 +142,24 @@ class EvidenceRepository:
         errors: list[str] = []
         for batch_idx, start in enumerate(range(0, len(rows), self.batch_size)):
             batch = rows[start : start + self.batch_size]
-            try:
-                self._client.table("evidence_facts").upsert(
-                    batch,
-                    on_conflict="id",
-                ).execute()
-                persisted += len(batch)
-            except Exception as exc:
-                errors.append(f"Batch {batch_idx}: {exc}")
+            last_exc: Exception | None = None
+            for attempt in range(4):
+                try:
+                    self._client.table("evidence_facts").upsert(
+                        batch,
+                        on_conflict="id",
+                    ).execute()
+                    persisted += len(batch)
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if _is_transient_db_error(exc) and attempt < 3:
+                        time.sleep(0.5 * (2**attempt))
+                        continue
+                    break
+            if last_exc is not None:
+                errors.append(f"Batch {batch_idx}: {last_exc}")
 
         return persisted, errors
 
@@ -192,14 +224,24 @@ class EvidenceRepository:
         errors: list[str] = []
         for batch_idx, start in enumerate(range(0, len(rows), self.batch_size)):
             batch = rows[start : start + self.batch_size]
-            try:
-                self._client.table("contradictions").upsert(
-                    batch,
-                    on_conflict="id",
-                ).execute()
-                persisted += len(batch)
-            except Exception as exc:
-                errors.append(f"Contradiction batch {batch_idx}: {exc}")
+            last_exc: Exception | None = None
+            for attempt in range(4):
+                try:
+                    self._client.table("contradictions").upsert(
+                        batch,
+                        on_conflict="id",
+                    ).execute()
+                    persisted += len(batch)
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if _is_transient_db_error(exc) and attempt < 3:
+                        time.sleep(0.5 * (2**attempt))
+                        continue
+                    break
+            if last_exc is not None:
+                errors.append(f"Contradiction batch {batch_idx}: {last_exc}")
 
         return persisted, errors
 

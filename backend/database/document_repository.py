@@ -113,7 +113,7 @@ class DocumentRepository:
 
     @staticmethod
     def _is_transient_error(exc: Exception) -> bool:
-        msg = str(exc).lower()
+        msg = f"{exc.__class__.__name__} {exc}".lower()
         return (
             DocumentRepository._is_timeout_error(exc)
             or "timeout" in msg
@@ -122,6 +122,11 @@ class DocumentRepository:
             or "503" in msg
             or "504" in msg
             or "connection" in msg
+            or "disconnect" in msg
+            or "remoteprotocolerror" in msg
+            or "reset" in msg
+            or "broken pipe" in msg
+            or "eof" in msg
         )
 
     def verify_document_ownership(
@@ -169,7 +174,7 @@ class DocumentRepository:
         min_split_size: int = 10,
     ) -> tuple[int, list[BatchFailure]]:
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(4):
             try:
                 self._client.table(table_name).upsert(
                     batch,
@@ -178,8 +183,8 @@ class DocumentRepository:
                 return len(batch), []
             except Exception as exc:
                 last_exc = exc
-                if self._is_transient_error(exc) and attempt == 0:
-                    time.sleep(0.5)
+                if self._is_transient_error(exc) and attempt < 3:
+                    time.sleep(0.5 * (2**attempt))
                     continue
                 break
 
