@@ -38,6 +38,8 @@ export function liveWorkspaceApi(token, onUnauthorized) {
     summary: (id, signal) => send(path(id, '/summary'), { method: 'POST', signal }),
     evidence: (id, offset, filters, signal) => page(id, '/evidence', offset, filters, signal),
     contradictions: (id, offset, filters, signal) => page(id, '/contradictions', offset, filters, signal),
+    tables: (id, offset, filters, signal) => page(id, '/tables', offset, filters, signal),
+    blocks: (id, offset, filters, signal) => page(id, '/blocks', offset, filters, signal),
     search: (id, query, documentIds, signal) => send(path(id, '/search'), { method: 'POST', body: { query, document_ids: documentIds }, signal }),
     ask: (id, query, documentIds, signal) => send(path(id, '/qa'), { method: 'POST', body: { query, document_ids: documentIds }, signal }),
   }

@@ -7,6 +7,7 @@ import { Link, useOutletContext } from 'react-router-dom'
 import { CitationLink, Notice, Spinner } from './WorkspaceUI'
 import { sourceRecord, statusText } from '../services/liveWorkspaces'
 import LiveProcessing from './LiveProcessing'
+import WorkspaceTables from '../pages/WorkspaceTables'
 
 export default function LiveViews({ view, children }) {
   const { workspace, live } = useOutletContext()
@@ -17,7 +18,7 @@ export default function LiveViews({ view, children }) {
     case 'insights':
     case 'contradictions': return <Ledger key={view} kind={view} workspace={workspace} api={live.api} />
     case 'chat': return <LiveChat key={workspace.id} workspace={workspace} api={live.api} />
-    case 'tables': return <Notice>The API does not expose extracted tables. Open Documents to preview workbook sheets and CSV rows from the original files.</Notice>
+    case 'tables': return <LiveTables key={workspace.id} workspace={workspace} api={live.api} />
     default: return null
   }
 }
@@ -210,6 +211,54 @@ function Contradiction({ item, api, workspaceId }) {
       : <div><button className="button button-outline" disabled={busy} onClick={showEvidence}>{busy ? <><Spinner size={15} /> Loading Sources…</> : 'Compare Sources'}</button></div>}
     {error && <Notice tone="error">{error}</Notice>}
   </article>
+}
+
+function LiveTables({ workspace, api }) {
+  const [offset, setOffset] = useState(0)
+  const [attempt, setAttempt] = useState(0)
+  const [state, setState] = useState(null)
+  const id = workspace.id
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const signal = controller.signal
+    api.tables(id, offset, {}, signal)
+      .then((page) => { if (!signal.aborted) setState({ offset, attempt, page }) })
+      .catch((failure) => { if (!signal.aborted) setState({ offset, attempt, error: failure.message }) })
+    return () => controller.abort()
+  }, [api, id, offset, attempt])
+
+  const current = state?.offset === offset && state?.attempt === attempt ? state : null
+  if (!current) return <Notice loading>Loading extracted tables…</Notice>
+  if (current.error) return <Notice tone="error">{current.error} <button className="button button-outline" onClick={() => setAttempt((v) => v + 1)}>Retry</button></Notice>
+
+  const page = current.page
+  const mappedTables = (page.items ?? []).map((item) => ({
+    id: item.id,
+    title: item.title,
+    columns: item.columns ?? [],
+    rows: item.rows ?? [],
+    sources: [sourceRecord({
+      id: item.id,
+      document_id: item.document_id,
+      filename: item.filename,
+      page: item.page,
+      bbox: item.bbox,
+      sheet_name: item.sheet_name,
+      row_range: item.row_range,
+      content: item.raw_content,
+    })],
+  }))
+
+  const pagination = page.total > page.limit ? (
+    <div className="ws-actions">
+      <button type="button" className="button button-outline" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - page.limit))}>Previous</button>
+      <span className="ws-muted">{offset + 1}–{Math.min(offset + page.limit, page.total)} of {page.total}</span>
+      <button type="button" className="button button-outline" disabled={offset + page.limit >= page.total} onClick={() => setOffset(offset + page.limit)}>Next</button>
+    </div>
+  ) : null
+
+  return <WorkspaceTables liveTables={mappedTables} pagination={pagination} />
 }
 
 function LiveChat({ workspace, api }) {

@@ -18,21 +18,23 @@ function downloadTable(table) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export default function WorkspaceTables() {
+export default function WorkspaceTables({ liveTables = null, pagination = null }) {
   const { workspace, results } = useOutletContext()
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
-  const tables = results?.tables ?? []
+  const tables = liveTables ?? results?.tables ?? []
   const visible = tables.filter((table) => table.title.toLowerCase().includes(query.trim().toLowerCase()))
   const table = visible.find((item) => item.id === selected) ?? visible[0]
-  return <section className="ws-stack">
-    <div className="ws-page-heading"><div><h2>Tables &amp; Structured Data</h2><p>Browse extracted values with links to their source files.</p></div></div>
+  return <section className="ws-stack ws-tables-screen">
+    <div className="ws-page-heading"><div><h2>Tables &amp; Structured Data</h2><p>Browse extracted values with links to their source files.</p></div>{pagination}</div>
     <div className="ws-table-layout">
-      <aside className="ws-card ws-stack"><h3>Tables ({tables.length})</h3>
+      <aside className="ws-card ws-stack ws-table-sidebar"><h3>Tables ({tables.length})</h3>
         <label className="ws-search-field"><Search size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search tables" placeholder="Search tables…" /></label>
-        {visible.map((item) => <button className="ws-file-link" aria-pressed={table?.id === item.id} key={item.id} onClick={() => setSelected(item.id)}><Table2 /><span>{item.title}</span></button>)}
+        <div className="ws-table-list" role="list">
+          {visible.map((item) => <button className="ws-file-link" aria-pressed={table?.id === item.id} key={item.id} onClick={() => setSelected(item.id)}><Table2 /><span>{item.title}</span></button>)}
+        </div>
       </aside>
-      <section className="ws-card ws-stack">
+      <section className="ws-card ws-stack ws-table-preview">
         {table ? <>
           <div className="ws-page-heading"><h3>{table.title}</h3><button className="button button-outline" onClick={() => downloadTable(table)}><Download size={17} /> Download CSV</button></div>
           <DataTable columns={table.columns} rows={table.rows} />

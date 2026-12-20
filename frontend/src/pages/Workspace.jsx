@@ -351,7 +351,7 @@ function WorkspaceFrame({ workspace, live, save }) {
         )}
       </div>
     </header>
-    <div ref={scrollRef} className={'ws-detail-content' + (pathname === base + '/documents' ? ' documents-content' : '')} tabIndex={0} role="region" aria-label="Workspace content">
+    <div ref={scrollRef} className={'ws-detail-content' + (pathname === base + '/documents' ? ' documents-content' : pathname === base + '/tables' ? ' tables-content' : '')} tabIndex={0} role="region" aria-label="Workspace content">
       <Outlet context={{ workspace, results, save, live }} />
     </div>
     {!workspace.scenario && live?.api && (

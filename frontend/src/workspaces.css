@@ -375,9 +375,15 @@ html:has(.workspace-app), body:has(.workspace-app) { overflow: hidden; }
   }
 }
 @media (min-width: 831px) and (min-height: 480px) {
-  .documents-content { overflow: hidden; scrollbar-gutter: auto; }
-  .ws-doc-screen, .ws-doc-grid { height: 100%; min-height: 0; }
-  .ws-doc-screen { grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
+  .documents-content, .tables-content { overflow: hidden; scrollbar-gutter: auto; }
+  .ws-doc-screen, .ws-doc-grid, .ws-tables-screen, .ws-table-layout { height: 100%; min-height: 0; }
+  .ws-doc-screen, .ws-tables-screen { grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
+  .ws-table-layout { grid-template-columns: minmax(240px, 1fr) minmax(0, 2.6fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .ws-table-layout > .ws-card { align-self: stretch; min-height: 0; }
+  .ws-table-sidebar { display: flex; flex-direction: column; overflow: hidden; }
+  .ws-table-sidebar > :not(.ws-table-list) { flex: none; }
+  .ws-table-list { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; display: grid; align-content: start; gap: 6px; padding-right: 4px; }
+  .ws-table-preview { overflow: auto; overscroll-behavior: contain; }
   .ws-doc-screen .ws-page-heading h2 + p { margin-top: 0; }
   .ws-doc-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr) minmax(0, 1.1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; }
   .ws-doc-grid > .ws-card { align-self: stretch; min-height: 0; padding: clamp(8px, 1.2vw, 16px); }
