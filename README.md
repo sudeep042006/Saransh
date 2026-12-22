@@ -2,6 +2,8 @@
 
 **Saransh** is an AI Document Intelligence platform built to analyze large collections of PDFs, scanned documents, Excel workbooks (`.xlsx`), and `.csv` files—extracting structured facts, detecting contradictions across documents, generating summaries, and answering questions with verifiable source citations.
 
+> **Live Deployment Notice 💸😅:** The current Azure deployment will not work right now—Azure Container Apps have been intentionally suspended because of cloud costs (1,000-page PDF tests aren't cheap on student credits!). You can still run the full stack locally using the commands below.
+
 ---
 
 ## Why Saransh vs. Generic ChatGPT / Gemini & Traditional RAG
