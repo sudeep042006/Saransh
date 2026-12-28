@@ -2,7 +2,18 @@
 
 **Saransh** is an AI Document Intelligence platform built to analyze large collections of PDFs, scanned documents, Excel workbooks (`.xlsx`), and `.csv` files—extracting structured facts, detecting contradictions across documents, generating summaries, and answering questions with verifiable source citations.
 
-> **Live Deployment Notice 💸😅:** The current Azure deployment will not work right now—Azure Container Apps have been intentionally suspended because of cloud costs (1,000-page PDF tests aren't cheap on student credits!). You can still run the full stack locally using the commands below.
+> [!TIP]
+> ## 🚀 Live Deployment Update (Before vs. After)
+>
+> **Live App:** https://ca-saransh-frontend.purpledesert-db38426d.uaenorth.azurecontainerapps.io
+>
+> ### 📅 Before (`Dec 18 – Dec 28, 2026`)
+> - Images hosted on paid **Azure Container Registry (`acrsaransh`)** (~₹14–15/day) and backend kept **always-on (`minReplicas: 1`)** (~₹40–50/day), leading to intentional suspension on **Dec 23, 2026** to preserve student credits.
+>
+> ### ✨ After (`Dec 29, 2026 – Present`)
+> - **Back Online on the Exact Same Azure URLs — at ₹0.00/day Idle Cost!**
+> - Migrated all 3 Docker images (`frontend`, `backend`, `ocr`) to **free GitHub Container Registry (`ghcr.io`)** and deleted `acrsaransh`.
+> - Enabled **scale-to-zero (`minReplicas: 0`)** across all 3 Azure Container Apps (automatic ~5–15s cold-start wake-up on first visit).
 
 ---
 
