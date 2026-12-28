@@ -514,7 +514,8 @@ jobs:
           if [ "${{ steps.plan.outputs.ocr_build }}" = "true" ]; then
             OCR_SHA_IMG="${REGISTRY_SERVER}/saransh-ocr:${TAG}"
             OCR_IN_IMG="${REGISTRY_SERVER}/saransh-ocr:in-${{ steps.plan.outputs.ocr_hash16 }}"
-            docker build --platform linux/amd64 \
+            docker build --platform linux/amd64 --provenance=false \
+              --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
               --label "org.saransh.service=ocr" \
               --label "org.saransh.input_hash=${{ steps.plan.outputs.ocr_input_hash }}" \
               --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
@@ -526,7 +527,8 @@ jobs:
           if [ "${{ steps.plan.outputs.backend_build }}" = "true" ]; then
             BE_SHA_IMG="${REGISTRY_SERVER}/saransh-backend:${TAG}"
             BE_IN_IMG="${REGISTRY_SERVER}/saransh-backend:in-${{ steps.plan.outputs.backend_hash16 }}"
-            docker build --platform linux/amd64 \
+            docker build --platform linux/amd64 --provenance=false \
+              --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
               --label "org.saransh.service=backend" \
               --label "org.saransh.input_hash=${{ steps.plan.outputs.backend_input_hash }}" \
               --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
@@ -538,8 +540,9 @@ jobs:
           if [ "${{ steps.plan.outputs.frontend_build }}" = "true" ]; then
             FE_SHA_IMG="${REGISTRY_SERVER}/saransh-frontend:${TAG}"
             FE_IN_IMG="${REGISTRY_SERVER}/saransh-frontend:in-${{ steps.plan.outputs.frontend_hash16 }}"
-            docker build --platform linux/amd64 \
+            docker build --platform linux/amd64 --provenance=false \
               --build-arg "VITE_API_BASE_URL=${BACKEND_PUBLIC_URL}" \
+              --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
               --label "org.saransh.service=frontend" \
               --label "org.saransh.input_hash=${{ steps.plan.outputs.frontend_input_hash }}" \
               --label "org.saransh.api_base_url=${BACKEND_PUBLIC_URL}" \
